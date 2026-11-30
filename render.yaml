@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: co-khi-dong-hai
+    env: node
+    buildCommand: ""
+    startCommand: node server.js
+    envVars:
+      - key: OA_ID
+        value: "1120077703899608107"
+      - key: APP_ID
+        value: "806911213548099233"
+      # APP_SECRET, OA_ACCESS_TOKEN, OA_REFRESH_TOKEN: dien trong Render Dashboard > Environment, khong dua vao file nay
