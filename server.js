@@ -1,0 +1,714 @@
+/**
+ * Zalo OA — Bot nhận đơn Cơ Khí Đông Hải + Hàng đợi FIFO
+ * Chỉ dùng module built-in của Node.js (http, https, crypto, fs).
+ * Không cần npm install. Chạy: node server.js
+ *
+ * Luồng nhận đơn theo từng bước (tiếng Việt):
+ *  1. Chào khách, hỏi tên + số điện thoại
+ *  2. Hỏi cần làm gì (gia công, hàn, cắt, tiện, phay, cửa sắt / cổng /
+ *     lan can / kệ / chi tiết máy...)
+ *  3. Hỏi kích thước / số lượng
+ *  4. Hỏi ngày cần lấy
+ *  5. Hỏi địa chỉ giao / lắp đặt
+ *  6. Xác nhận tóm tắt đơn -> chốt đơn DH-xxx, xếp hàng đợi FIFO
+ *
+ * Mỗi đơn là một ticket: số đơn DH-001, DH-002..., thời gian đến,
+ * tên khách, SĐT, nội dung đơn, trạng thái chờ / đang làm / đã xong.
+ * Lưu vào orders.json. Tin nhắn chờ xử lý lưu vào queue.json.
+ *
+ * Kỹ thuật Zalo OA (giữ nguyên):
+ *  - Webhook POST /webhook/zalo, trả HTTP 200 trong 2 giây rồi mới xử lý.
+ *  - Verify chữ ký query ?mac=HMAC-SHA256(body, app_secret) và/hoặc
+ *    header X-ZEvent-Signature mac=sha256(appId+data+timestamp+OAsecretKey).
+ *  - Gửi tin Tư vấn POST https://openapi.zalo.me/v3.0/oa/message/cs
+ *    (tối đa 2000 ký tự; chỉ gửi được khi khách tương tác trong 7 ngày
+ *    gần nhất, miễn phí trong 48h).
+ *  - Refresh token POST https://oauth.zaloapp.com/v4/oa/access_token
+ *    (access token 3600s, refresh token 90 ngày), lưu vào token.json.
+ *
+ * QUAN TRỌNG: Chỉ dùng cho Zalo OA chính thức. Không dùng cho tài khoản
+ * Zalo cá nhân — Zalo không có API cho tài khoản cá nhân và cấm đăng nhập
+ * bằng phần mềm bên thứ ba. Bot chỉ chạy được sau khi có OA + App + token.
+ */
+const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const DIR = __dirname;
+const CONFIG_PATH = path.join(DIR, 'config.json');
+const QUEUE_PATH = path.join(DIR, 'queue.json');
+const ORDERS_PATH = path.join(DIR, 'orders.json');
+const TOKEN_PATH = path.join(DIR, 'token.json');
+
+// ---------- Config ----------
+let config = {
+  SHOP_NAME: 'Cơ Khí Đông Hải',
+  OA_NAME: 'Cơ Khí Đông Hải',
+  OA_ID: '',
+  APP_ID: '',
+  APP_SECRET: '',
+  OA_ACCESS_TOKEN: '',
+  OA_REFRESH_TOKEN: '',
+  PORT: 3000,
+  QUEUE_DELAY_MS: 2000,
+  WORKING_START_MINUTES: 450, // 7:30
+  WORKING_END_MINUTES: 1050, // 17:30
+  WORKING_DAYS: 'Thứ 2 đến thứ 7',
+  REPLY_TEMPLATES: {
+    chao: 'Chào anh/chị, đây là Cơ Khí Đông Hải. Anh/chị cho em xin tên và số điện thoại để em lên đơn nhé.',
+    hoi_dich_vu: 'Anh/chị cần làm gì ạ? Bên em làm gia công, hàn, cắt, tiện, phay, làm cửa sắt / cổng / lan can / kệ / chi tiết máy...',
+    hoi_kich_thuoc: 'Anh/chị cho em xin kích thước và số lượng nhé.',
+    hoi_ngay: 'Anh/chị cần lấy vào ngày nào ạ?',
+    hoi_dia_chi: 'Anh/chị cho em xin địa chỉ giao hàng / lắp đặt nhé.',
+    mac_dinh: 'Cảm ơn anh/chị đã nhắn tin cho Cơ Khí Đông Hải!',
+    gia: 'Dạ giá tùy kích thước, vật liệu và số lượng ạ.',
+    gio_lam_viec: 'Xưởng làm việc từ 7:30 đến 17:30, thứ 2 đến thứ 7.',
+    het_gio: 'Hiện tại đã ngoài giờ làm việc của xưởng (7:30 - 17:30, thứ 2 đến thứ 7).',
+    xac_nhan: 'Em tóm tắt lại đơn của anh/chị nhé:\n{summary}',
+    da_nhan_don: 'Em đã nhận đơn {order_no} của anh/chị rồi ạ.',
+    huong_dan_len_don: 'Quy trình lên đơn của xưởng: 1) tên + số điện thoại, 2) công việc cần làm, 3) kích thước / số lượng, 4) ngày cần lấy, 5) địa chỉ giao / lắp đặt.',
+  },
+};
+try {
+  const raw = fs.readFileSync(CONFIG_PATH, 'utf8');
+  config = { ...config, ...JSON.parse(raw) };
+} catch (e) {
+  console.warn('[config] Không đọc được config.json, dùng mặc định:', e.message);
+}
+const PORT = parseInt(process.env.PORT || config.PORT || 3000, 10);
+const QUEUE_DELAY_MS = parseInt(process.env.QUEUE_DELAY_MS || config.QUEUE_DELAY_MS || 2000, 10);
+const OA_ID = process.env.OA_ID || config.OA_ID || '';
+const APP_ID = process.env.APP_ID || config.APP_ID || '';
+const APP_SECRET = process.env.APP_SECRET || config.APP_SECRET || '';
+const SHOP_NAME = config.SHOP_NAME || 'Cơ Khí Đông Hải';
+const isPlaceholder = (v) => !v || v === '' || v.startsWith('YOUR_') || v.startsWith('PASTE_');
+const hasRealSecret = !isPlaceholder(APP_SECRET);
+const hasRealAppId = !isPlaceholder(APP_ID);
+
+// ---------- Giờ Việt Nam (Asia/Ho_Chi_Minh) ----------
+// Máy chủ VPS/Render thường chạy giờ UTC, nên phải tính giờ theo VN.
+function getVNTime() {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    weekday: 'short', hour: 'numeric', minute: 'numeric', hour12: false,
+  }).formatToParts(new Date());
+  const get = (t) => { const p = parts.find((x) => x.type === t); return p ? p.value : ''; };
+  const hour = parseInt(get('hour'), 10) % 24;
+  const minute = parseInt(get('minute'), 10) || 0;
+  const weekdayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  return { hour, minute, totalMinutes: hour * 60 + minute, weekday: weekdayMap[get('weekday')] ?? 1 };
+}
+function isOutsideWorkingHours() {
+  const vn = getVNTime();
+  const start = config.WORKING_START_MINUTES ?? 450;
+  const end = config.WORKING_END_MINUTES ?? 1050;
+  if (vn.weekday === 0) return true; // Chủ nhật nghỉ
+  return vn.totalMinutes < start || vn.totalMinutes >= end;
+}
+
+// ---------- Token (token.json) ----------
+let tokenState = {
+  access_token: process.env.OA_ACCESS_TOKEN || config.OA_ACCESS_TOKEN || '',
+  refresh_token: process.env.OA_REFRESH_TOKEN || config.OA_REFRESH_TOKEN || '',
+  expires_at: 0,
+};
+try {
+  if (fs.existsSync(TOKEN_PATH)) tokenState = { ...tokenState, ...JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8')) };
+} catch (e) { console.warn('[token] Không đọc được token.json:', e.message); }
+function saveToken() {
+  try { fs.writeFileSync(TOKEN_PATH, JSON.stringify(tokenState, null, 2), 'utf8'); }
+  catch (e) { console.error('[token] Không lưu được token.json:', e.message); }
+}
+function hasRealToken() { return !isPlaceholder(tokenState.access_token); }
+
+// ---------- Hàng đợi tin nhắn FIFO (queue.json) ----------
+let queue = [];
+try {
+  if (fs.existsSync(QUEUE_PATH)) {
+    const data = JSON.parse(fs.readFileSync(QUEUE_PATH, 'utf8'));
+    queue = Array.isArray(data) ? data : data.queue || [];
+  }
+} catch (e) { console.warn('[queue] Không đọc được queue.json, bắt đầu hàng đợi mới:', e.message); queue = []; }
+const seenMsgIds = new Set(queue.map((q) => q.msg_id).filter(Boolean));
+function saveQueue() {
+  try { fs.writeFileSync(QUEUE_PATH, JSON.stringify(queue, null, 2), 'utf8'); }
+  catch (e) { console.error('[queue] Không lưu được queue.json:', e.message); }
+}
+function nextPosition() {
+  if (queue.length === 0) return 1;
+  return Math.max(...queue.map((q) => q.position || 0)) + 1;
+}
+
+// ---------- Đơn hàng (orders.json) ----------
+let orders = [];
+try {
+  if (fs.existsSync(ORDERS_PATH)) {
+    const data = JSON.parse(fs.readFileSync(ORDERS_PATH, 'utf8'));
+    orders = Array.isArray(data) ? data : data.orders || [];
+  }
+} catch (e) { console.warn('[orders] Không đọc được orders.json, bắt đầu danh sách đơn mới:', e.message); orders = []; }
+function saveOrders() {
+  try { fs.writeFileSync(ORDERS_PATH, JSON.stringify(orders, null, 2), 'utf8'); }
+  catch (e) { console.error('[orders] Không lưu được orders.json:', e.message); }
+}
+function nextOrderNo() {
+  let max = 0;
+  for (const o of orders) {
+    const m = String(o.order_no || '').match(/DH-(\d+)/);
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  }
+  return `DH-${String(max + 1).padStart(3, '0')}`;
+}
+function findDraftOrder(userId) {
+  return orders.find((o) => o.user_id === userId && o.status === 'dang_nhap');
+}
+function findLatestOrder(userId) {
+  const list = orders.filter((o) => o.user_id === userId);
+  return list.length ? list[list.length - 1] : null;
+}
+function waitingPosition(order) {
+  // Vị trí trong hàng đợi các đơn đang chờ (status 'cho'), tính theo position
+  const waiting = orders.filter((o) => o.status === 'cho').sort((a, b) => a.position - b.position);
+  const idx = waiting.findIndex((o) => o.order_no === order.order_no);
+  return idx >= 0 ? idx + 1 : order.position;
+}
+function buildSummary(order) {
+  return [
+    `Mã đơn: ${order.order_no}`,
+    `Tên khách: ${order.name || '(chưa có)'}`,
+    `SĐT: ${order.phone || '(chưa có)'}`,
+    `Công việc: ${order.service || '(chưa có)'}`,
+    `Kích thước / số lượng: ${order.size_qty || '(chưa có)'}`,
+    `Ngày cần lấy: ${order.due_date || '(chưa có)'}`,
+    `Địa chỉ giao / lắp đặt: ${order.address || '(chưa có)'}`,
+  ].join('\n');
+}
+function fillTemplate(text, order) {
+  return String(text || '')
+    .replaceAll('{order_no}', order.order_no || '')
+    .replaceAll('{queue_position}', String(waitingPosition(order)))
+    .replaceAll('{summary}', buildSummary(order))
+    .replaceAll('{shop}', SHOP_NAME);
+}
+
+// ---------- Verify chữ ký webhook ----------
+function verifySignature(rawBody, url, headers) {
+  if (!hasRealSecret) {
+    console.warn('[verify] Chưa có APP_SECRET — chạy ở chế độ DEV, bỏ qua kiểm tra chữ ký. Điền APP_SECRET thật trước khi đưa lên production.');
+    return { ok: true, mode: 'dev-no-secret' };
+  }
+  try {
+    const parsedUrl = new URL(url, 'http://localhost');
+    const macQuery = parsedUrl.searchParams.get('mac');
+    if (macQuery) {
+      const expected = crypto.createHmac('sha256', APP_SECRET).update(rawBody).digest('hex');
+      const a = Buffer.from(macQuery);
+      const b = Buffer.from(expected);
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) return { ok: true, mode: 'query-mac-hmac' };
+      return { ok: false, mode: 'query-mac-hmac', reason: 'mac query không khớp' };
+    }
+    const sigHeader = headers['x-zevent-signature'] || headers['x-zalo-signature'] || '';
+    if (sigHeader) {
+      const m = String(sigHeader).match(/mac=([a-f0-9]+)/i);
+      if (m) {
+        const mac = m[1];
+        const ts = headers['x-zevent-timestamp'] || '';
+        let bodyObj = {};
+        try { bodyObj = JSON.parse(rawBody); } catch (_) {}
+        const tsFromBody = bodyObj.timestamp ? String(bodyObj.timestamp) : ts;
+        const candidates = [
+          crypto.createHash('sha256').update(APP_ID + rawBody + tsFromBody + APP_SECRET).digest('hex'),
+          crypto.createHash('sha256').update(APP_ID + rawBody + APP_SECRET).digest('hex'),
+        ];
+        if (candidates.includes(mac.toLowerCase())) return { ok: true, mode: 'header-sha256' };
+        return { ok: false, mode: 'header-sha256', reason: 'mac header không khớp' };
+      }
+    }
+    console.warn('[verify] Có APP_SECRET nhưng webhook không kèm chữ ký — vẫn nhận và ghi log cảnh báo.');
+    return { ok: true, mode: 'no-signature-but-accepted-with-warning' };
+  } catch (e) {
+    console.warn('[verify] Lỗi kiểm tra chữ ký:', e.message);
+    return { ok: true, mode: 'verify-error-accepted-with-warning' };
+  }
+}
+
+// ---------- Chọn tin mẫu theo từ khóa (khi khách hỏi giá / giờ) ----------
+function pickInfoTemplate(text) {
+  const t = (text || '').toLowerCase();
+  const templates = config.REPLY_TEMPLATES || {};
+  if (/(giá|gia|bao nhiêu|bao nhieu|price|báo giá|bao gia)/.test(t)) return { key: 'gia', text: templates.gia };
+  if (/(giờ|gio|mở cửa|mo cua|đóng cửa|dong cua|làm việc|lam viec|mấy giờ|may gio)/.test(t)) return { key: 'gio_lam_viec', text: templates.gio_lam_viec };
+  return null;
+}
+
+// ---------- Luồng nhận đơn theo từng bước ----------
+function handleOrderMessage(item) {
+  const templates = config.REPLY_TEMPLATES || {};
+  const text = (item.text || '').trim();
+  const userId = item.user_id;
+  const lower = text.toLowerCase();
+
+  // Khách muốn đặt đơn mới sau khi đã có đơn chờ
+  if (/^(đặt thêm|dat them|đơn mới|don moi|đặt đơn mới)/.test(lower)) {
+    const order = createOrder(userId);
+    return { order_no: order.order_no, template_key: 'chao', replies: [templates.chao, templates.huong_dan_len_don] };
+  }
+
+  let order = findDraftOrder(userId);
+  // Chưa có đơn nháp -> tạo đơn mới, chào khách
+  if (!order) {
+    const latest = findLatestOrder(userId);
+    // Nếu đã có đơn chờ và khách chỉ nhắn thêm (không phải đặt mới) -> báo trạng thái đơn
+    if (latest && latest.status === 'cho' && !/^(chào|chao|hello|hi|alo|xin chào)/.test(lower)) {
+      const statusMsg = `Đơn ${latest.order_no} của anh/chị đang ở vị trí số ${waitingPosition(latest)} trong hàng đợi (trạng thái: đang chờ). Xưởng sẽ làm theo thứ tự đến trước ạ. Anh/chị muốn đặt thêm thì nhắn "đặt thêm" nhé.`;
+      return { order_no: latest.order_no, template_key: 'mac_dinh', replies: [statusMsg] };
+    }
+    order = createOrder(userId);
+    const replies = [templates.chao, templates.huong_dan_len_don];
+    if (isOutsideWorkingHours()) replies.push(templates.het_gio);
+    return { order_no: order.order_no, template_key: 'chao', replies };
+  }
+
+  // Đã có đơn nháp -> xử lý theo bước hiện tại
+  const step = order.step || 'hoi_ten_sdt';
+
+  // Khách hỏi giá / giờ giữa chừng: trả lời thông tin rồi hỏi lại bước hiện tại, không mất bước
+  if (step !== 'hoi_dich_vu') {
+    const info = pickInfoTemplate(text);
+    if (info) {
+      const repeatQ = templates[step] || templates.mac_dinh;
+      return { order_no: order.order_no, template_key: info.key, replies: [info.text, repeatQ] };
+    }
+  }
+
+  if (step === 'hoi_ten_sdt') {
+    const phoneMatch = text.match(/(0\d{9}|\+84\d{9,10}|84\d{9})/);
+    if (!phoneMatch) {
+      return { order_no: order.order_no, template_key: 'chao', replies: ['Anh/chị cho em xin tên và số điện thoại nhé. Ví dụ: Anh Nam 0901234567.'] };
+    }
+    const phone = phoneMatch[0];
+    const name = text.replace(phone, '').replace(/^(tôi là|toi la|mình là|minh la|em là|em la|anh là|anh la|chị là|chi la|tên|ten|tên em|ten em)\s*/i, '').trim() || '(chưa rõ tên)';
+    order.name = name;
+    order.phone = phone;
+    order.step = 'hoi_dich_vu';
+    order.updated_at = new Date().toISOString();
+    saveOrders();
+    return { order_no: order.order_no, template_key: 'hoi_dich_vu', replies: [`Cảm ơn anh/chị ${name} ạ. ${templates.hoi_dich_vu}`] };
+  }
+
+  if (step === 'hoi_dich_vu') {
+    order.service = text;
+    order.step = 'hoi_kich_thuoc';
+    order.updated_at = new Date().toISOString();
+    saveOrders();
+    return { order_no: order.order_no, template_key: 'hoi_kich_thuoc', replies: [templates.hoi_kich_thuoc] };
+  }
+
+  if (step === 'hoi_kich_thuoc') {
+    order.size_qty = text;
+    order.step = 'hoi_ngay';
+    order.updated_at = new Date().toISOString();
+    saveOrders();
+    return { order_no: order.order_no, template_key: 'hoi_ngay', replies: [templates.hoi_ngay] };
+  }
+
+  if (step === 'hoi_ngay') {
+    order.due_date = text;
+    order.step = 'hoi_dia_chi';
+    order.updated_at = new Date().toISOString();
+    saveOrders();
+    return { order_no: order.order_no, template_key: 'hoi_dia_chi', replies: [templates.hoi_dia_chi] };
+  }
+
+  if (step === 'hoi_dia_chi') {
+    order.address = text;
+    order.step = 'xac_nhan';
+    order.updated_at = new Date().toISOString();
+    saveOrders();
+    const confirmText = fillTemplate(templates.xac_nhan || 'Em tóm tắt lại đơn:\n{summary}', order);
+    return { order_no: order.order_no, template_key: 'xac_nhan', replies: [confirmText] };
+  }
+
+  if (step === 'xac_nhan') {
+    if (/(sai|không đúng|khong dung|sửa|sua|nhập lại|nhap lai)/.test(lower)) {
+      order.step = 'hoi_ten_sdt';
+      order.updated_at = new Date().toISOString();
+      saveOrders();
+      return { order_no: order.order_no, template_key: 'chao', replies: ['Dạ, anh/chị nhắn lại giúp em tên và số điện thoại để em sửa đơn nhé.'] };
+    }
+    if (/(đúng|dung|xác nhận|xac nhan|đồng ý|dong y|^ok$|chốt|chot|ok ạ|đúng rồi)/.test(lower)) {
+      order.status = 'cho';
+      order.step = 'hoan_thanh';
+      order.updated_at = new Date().toISOString();
+      saveOrders();
+      const doneText = fillTemplate(templates.da_nhan_don, order);
+      const summaryText = buildSummary(order);
+      return { order_no: order.order_no, template_key: 'da_nhan_don', replies: [doneText, summaryText] };
+    }
+    // Khách nhắn gì khác ở bước xác nhận -> nhắc lại tóm tắt
+    const confirmText = fillTemplate(templates.xac_nhan || 'Em tóm tắt lại đơn:\n{summary}', order);
+    return { order_no: order.order_no, template_key: 'xac_nhan', replies: [confirmText] };
+  }
+
+  return { order_no: order.order_no, template_key: 'mac_dinh', replies: [templates.mac_dinh] };
+}
+
+function createOrder(userId) {
+  const now = new Date().toISOString();
+  const order = {
+    order_no: nextOrderNo(),
+    position: orders.length + 1,
+    user_id: userId,
+    name: '',
+    phone: '',
+    service: '',
+    size_qty: '',
+    due_date: '',
+    address: '',
+    status: 'dang_nhap', // dang_nhap | cho | dang_lam | da_xong
+    step: 'hoi_ten_sdt',
+    created_at: now,
+    updated_at: now,
+  };
+  orders.push(order);
+  saveOrders();
+  console.log(`[order] Tạo đơn mới ${order.order_no} cho ${userId} (vị trí ${order.position})`);
+  return order;
+}
+
+// ---------- Gửi tin qua Zalo OA API ----------
+function postJson(url, headers, bodyObj) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const data = JSON.stringify(bodyObj);
+    const req = https.request({
+      hostname: u.hostname, path: u.pathname + u.search, method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), ...headers },
+    }, (res) => { let raw = ''; res.on('data', (c) => { raw += c; }); res.on('end', () => resolve({ status: res.statusCode, body: raw })); });
+    req.on('error', reject);
+    req.write(data);
+    req.end();
+  });
+}
+function postForm(url, headers, formObj) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const data = new URLSearchParams(formObj).toString();
+    const req = https.request({
+      hostname: u.hostname, path: u.pathname + u.search, method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(data), ...headers },
+    }, (res) => { let raw = ''; res.on('data', (c) => { raw += c; }); res.on('end', () => resolve({ status: res.statusCode, body: raw })); });
+    req.on('error', reject);
+    req.write(data);
+    req.end();
+  });
+}
+async function refreshAccessTokenIfNeeded() {
+  if (!hasRealToken() || isPlaceholder(tokenState.refresh_token)) return false;
+  if (tokenState.expires_at && Date.now() < tokenState.expires_at - 5 * 60 * 1000) return false;
+  if (!hasRealSecret || !hasRealAppId) { console.warn('[token] Cần APP_ID + APP_SECRET thật để refresh token.'); return false; }
+  console.log('[token] Đang refresh access token...');
+  try {
+    const res = await postForm('https://oauth.zaloapp.com/v4/oa/access_token', { secret_key: APP_SECRET }, { refresh_token: tokenState.refresh_token, app_id: APP_ID });
+    const j = JSON.parse(res.body);
+    if (j.access_token) {
+      tokenState.access_token = j.access_token;
+      if (j.refresh_token) tokenState.refresh_token = j.refresh_token;
+      tokenState.expires_at = Date.now() + (parseInt(j.expires_in || 3600, 10) * 1000);
+      saveToken();
+      console.log('[token] Refresh thành công, token mới hết hạn lúc', new Date(tokenState.expires_at).toISOString());
+      return true;
+    }
+    console.warn('[token] Refresh thất bại:', res.body);
+    return false;
+  } catch (e) { console.error('[token] Lỗi refresh:', e.message); return false; }
+}
+async function sendZaloMessage(userId, text) {
+  const short = String(text || '').slice(0, 2000);
+  if (!hasRealToken()) {
+    console.log(`[SIMULATE] Gửi cho ${userId}: ${short}`);
+    return { simulated: true, user_id: userId, text: short };
+  }
+  await refreshAccessTokenIfNeeded();
+  const res = await postJson('https://openapi.zalo.me/v3.0/oa/message/cs', { access_token: tokenState.access_token }, { recipient: { user_id: userId }, message: { text: short } });
+  console.log(`[zalo] Gửi cho ${userId} -> HTTP ${res.status}: ${res.body}`);
+  let parsed = {};
+  try { parsed = JSON.parse(res.body); } catch (_) {}
+  if (parsed.error && parsed.error !== 0) console.warn('[zalo] API trả lỗi:', res.body, '— Lưu ý: chỉ gửi được khi khách tương tác trong 7 ngày gần nhất, miễn phí trong 48h.');
+  return { simulated: false, status: res.status, body: res.body };
+}
+
+// ---------- Xử lý hàng đợi tuần tự ----------
+let isProcessing = false;
+async function processQueue() {
+  if (isProcessing) return;
+  isProcessing = true;
+  try {
+    while (true) {
+      const item = queue.find((q) => q.status === 'cho');
+      if (!item) break;
+      item.status = 'dang_xu_ly';
+      saveQueue();
+      console.log(`[queue] Đang xử lý vị trí #${item.position} — ${item.user_id}: ${item.text}`);
+
+      const result = handleOrderMessage(item);
+      const sent = [];
+      for (const msg of result.replies) {
+        sent.push(await sendZaloMessage(item.user_id, msg));
+      }
+
+      item.status = 'da_tra_loi';
+      item.template_key = result.template_key;
+      item.order_no = result.order_no;
+      item.reply_text = result.replies.join('\n---\n');
+      item.sent = sent;
+      item.processed_at = new Date().toISOString();
+      saveQueue();
+      console.log(`[queue] Đã trả lời #${item.position} (${item.user_id}) — đơn ${result.order_no} — mẫu "${result.template_key}".`);
+      await new Promise((resolve) => setTimeout(resolve, QUEUE_DELAY_MS));
+    }
+  } catch (e) {
+    console.error('[queue] Lỗi xử lý hàng đợi:', e);
+  } finally {
+    isProcessing = false;
+  }
+}
+
+// ---------- Báo cáo (tập trung vào đơn) ----------
+function buildReport() {
+  const waitingOrders = orders.filter((o) => o.status === 'cho');
+  const doingOrders = orders.filter((o) => o.status === 'dang_lam');
+  const doneOrders = orders.filter((o) => o.status === 'da_xong');
+  const draftOrders = orders.filter((o) => o.status === 'dang_nhap');
+  const waitingMsgs = queue.filter((q) => q.status === 'cho').length;
+  const lines = [];
+  lines.push(`BÁO CÁO ĐƠN HÀNG — ${SHOP_NAME}`);
+  lines.push(`Thời gian: ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`);
+  lines.push(`Tổng đơn: ${orders.length} | Đang chờ làm: ${waitingOrders.length} | Đang làm: ${doingOrders.length} | Đã xong: ${doneOrders.length} | Đang nhập thông tin: ${draftOrders.length} | Tin nhắn đang chờ xử lý: ${waitingMsgs}`);
+  lines.push('--- ĐƠN ĐANG CHỜ (theo thứ tự hàng đợi FIFO) ---');
+  if (waitingOrders.length === 0) {
+    lines.push('Không có đơn đang chờ.');
+  } else {
+    waitingOrders.sort((a, b) => a.position - b.position).forEach((o, i) => {
+      lines.push(`${i + 1}. ${o.order_no} — ${o.name || '(chưa có tên)'} ${o.phone || ''} — ${o.service || ''} — ${o.size_qty || ''} — cần lấy: ${o.due_date || ''} — ${o.address || ''} — đến lúc ${o.created_at}`);
+    });
+  }
+  if (draftOrders.length) {
+    lines.push('--- ĐANG NHẬP THÔNG TIN (chưa chốt đơn) ---');
+    draftOrders.forEach((o) => lines.push(`${o.order_no} — ${o.user_id} — bước: ${o.step} — ${o.service || o.name || '(mới chào)'}`));
+  }
+  return {
+    generated_at: new Date().toISOString(),
+    shop: SHOP_NAME,
+    total_orders: orders.length,
+    waiting: waitingOrders.length,
+    doing: doingOrders.length,
+    done: doneOrders.length,
+    drafting: draftOrders.length,
+    queue_waiting_messages: waitingMsgs,
+    orders: orders.map((o) => ({
+      order_no: o.order_no, position: o.position, user_id: o.user_id,
+      name: o.name, phone: o.phone, service: o.service, size_qty: o.size_qty,
+      due_date: o.due_date, address: o.address, status: o.status, step: o.step, created_at: o.created_at,
+    })),
+    queue: queue.map((q) => ({ position: q.position, user_id: q.user_id, text: q.text, received_at: q.received_at, status: q.status, order_no: q.order_no || null })),
+    text: lines.join('\n'),
+  };
+}
+
+// ---------- HTTP server ----------
+const server = http.createServer(async (req, res) => {
+  const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const pathname = parsedUrl.pathname;
+
+  if (req.method === 'GET' && pathname === '/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      status: 'ok', shop: SHOP_NAME,
+      uptime_seconds: Math.floor(process.uptime()),
+      queue_length: queue.length,
+      waiting_messages: queue.filter((q) => q.status === 'cho').length,
+      total_orders: orders.length,
+      waiting_orders: orders.filter((o) => o.status === 'cho').length,
+      has_token: hasRealToken(),
+      mode: hasRealToken() ? 'live' : 'simulate-no-token',
+      oa_id: OA_ID || null,
+    }));
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/queue') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      total: queue.length,
+      queue: queue.map((q) => ({ position: q.position, user_id: q.user_id, text: q.text, msg_id: q.msg_id, received_at: q.received_at, status: q.status, template_key: q.template_key || null, order_no: q.order_no || null })),
+    }, null, 2));
+    return;
+  }
+
+  // GET /orders — danh sách đơn theo thứ tự hàng đợi, lọc ?status=cho|dang_lam|da_xong|dang_nhap
+  if (req.method === 'GET' && pathname === '/orders') {
+    const statusFilter = parsedUrl.searchParams.get('status');
+    let list = [...orders].sort((a, b) => a.position - b.position);
+    if (statusFilter) list = list.filter((o) => o.status === statusFilter);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ total: list.length, orders: list }, null, 2));
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/report') {
+    const report = buildReport();
+    if (parsedUrl.searchParams.get('format') === 'text' || (req.headers.accept || '').includes('text/plain')) {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(report.text);
+    } else {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(report, null, 2));
+    }
+    return;
+  }
+
+  // POST /orders/:order_no/status — xưởng đổi trạng thái đơn: {status: "dang_lam"|"da_xong"|"cho"}
+  if (req.method === 'POST' && pathname.startsWith('/orders/') && pathname.endsWith('/status')) {
+    const orderNo = decodeURIComponent(pathname.split('/')[2] || '').toUpperCase();
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      let body = {};
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch (_) {}
+      const order = orders.find((o) => o.order_no === orderNo);
+      if (!order) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'order not found', order_no: orderNo })); return; }
+      const allowed = ['cho', 'dang_lam', 'da_xong'];
+      if (!allowed.includes(body.status)) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'status phải là cho | dang_lam | da_xong' })); return; }
+      order.status = body.status;
+      order.updated_at = new Date().toISOString();
+      saveOrders();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, order }));
+    });
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(`<h1>${SHOP_NAME} — Zalo OA Bot nhận đơn</h1>
+<p>Server đang chạy. Mode: ${hasRealToken() ? 'live' : 'simulate (chưa có token thật)'} | Đơn: ${orders.length} (chờ: ${orders.filter((o) => o.status === 'cho').length}) | Tin nhắn chờ: ${queue.filter((q) => q.status === 'cho').length}</p>
+<ul><li>POST /webhook/zalo — webhook Zalo OA</li><li>GET /orders — danh sách đơn theo thứ tự hàng đợi</li><li>GET /queue — xem hàng đợi tin nhắn</li><li>GET /report — báo cáo đơn chờ (thêm ?format=text để lấy bản text)</li><li>GET /health — kiểm tra server</li><li>POST /orders/DH-001/status — đổi trạng thái đơn</li></ul>`);
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/webhook/zalo') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      let payload = {};
+      try { payload = JSON.parse(rawBody || '{}'); } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid JSON' }));
+        return;
+      }
+      const check = verifySignature(rawBody, req.url, req.headers);
+      if (!check.ok) {
+        console.warn('[webhook] Từ chối webhook do chữ ký sai:', check.reason);
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid signature' }));
+        return;
+      }
+      // TRẢ 200 NGAY — Zalo yêu cầu trong 2 giây, xử lý tiếp sau đó.
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      if (payload.event_name && payload.event_name !== 'user_send_text') {
+        console.log('[webhook] Bỏ qua event:', payload.event_name);
+        return;
+      }
+      const senderId = payload.sender && payload.sender.id ? String(payload.sender.id) : '';
+      const msgId = payload.message && payload.message.msg_id ? String(payload.message.msg_id) : '';
+      const text = payload.message && payload.message.text ? String(payload.message.text) : '';
+      if (!senderId) { console.warn('[webhook] Không có sender.id, bỏ qua.'); return; }
+      if (msgId && seenMsgIds.has(msgId)) { console.log('[webhook] Trùng msg_id, bỏ qua:', msgId); return; }
+      if (msgId) seenMsgIds.add(msgId);
+      const item = { position: nextPosition(), user_id: senderId, msg_id: msgId, text, received_at: new Date().toISOString(), status: 'cho', template_key: null, order_no: null };
+      queue.push(item);
+      saveQueue();
+      console.log(`[webhook] Đã đưa vào hàng đợi #${item.position} — ${senderId}: ${text}`);
+      setImmediate(() => { processQueue().catch((e) => console.error(e)); });
+    });
+    req.on('error', () => { try { res.writeHead(500); res.end(); } catch (_) {} });
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/oauth/callback') {
+    const code = parsedUrl.searchParams.get('code') || '';
+    const oaId = parsedUrl.searchParams.get('oa_id') || OA_ID || '';
+    const error = parsedUrl.searchParams.get('error') || '';
+    if (error) {
+      res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<h1>Zalo OA cấp quyền thất bại</h1><p>Lỗi: ${error}</p>`);
+      return;
+    }
+    if (!code) {
+      res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<h1>Thiếu mã ủy quyền (code)</h1><p>Zalo chưa trả về code. Hãy mở lại đường dẫn cấp quyền OA.</p>');
+      return;
+    }
+    if (!hasRealSecret || !hasRealAppId) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<h1>Đã nhận mã ủy quyền</h1><p>OA: ${oaId}</p><p>Code: ${code}</p><p>Server chưa có APP_ID / APP_SECRET nên chưa đổi code lấy token được. Hãy điền APP_ID và APP_SECRET vào biến môi trường rồi mở lại đường dẫn này với cùng code (code chỉ dùng được 1 lần, nếu hết hạn thì xin lại).</p>`);
+      return;
+    }
+    try {
+      const form = { app_id: APP_ID, code };
+      const challenge = parsedUrl.searchParams.get('code_challenge') || config.CODE_CHALLENGE || '';
+      if (challenge) form.code_challenge = challenge;
+      const tokenRes = await postForm('https://oauth.zaloapp.com/v4/oa/access_token', { secret_key: APP_SECRET }, form);
+      let j = {};
+      try { j = JSON.parse(tokenRes.body); } catch (_) {}
+      if (j.access_token) {
+        tokenState.access_token = j.access_token;
+        if (j.refresh_token) tokenState.refresh_token = j.refresh_token;
+        tokenState.expires_at = Date.now() + (parseInt(j.expires_in || 3600, 10) * 1000);
+        saveToken();
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<h1>Cơ Khí Đông Hải — Đã nối OA thành công</h1><p>OA: ${oaId}</p><p>Access token đã lưu, hết hạn lúc ${new Date(tokenState.expires_at).toISOString()}. Bot đã sẵn sàng nhận tin nhắn.</p>`);
+      } else {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<h1>Đổi code lấy token thất bại</h1><p>Zalo trả về: ${tokenRes.body}</p>`);
+      }
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<h1>Lỗi đổi token</h1><p>${e.message}</p>`);
+    }
+    return;
+  }
+
+  // File xác thực domain của Zalo: đặt file zalo_verifierXXX.html vào thư mục bot, Zalo sẽ đọc tại /zalo_verifierXXX.html
+  if (req.method === 'GET' && /^\/zalo_verifier[^/]*\.html$/.test(pathname)) {
+    const filePath = path.join(DIR, pathname.slice(1));
+    if (fs.existsSync(filePath)) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(fs.readFileSync(filePath, 'utf8'));
+    } else {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Chưa có file xác thực domain này. Hãy tải file zalo_verifier từ developers.zalo.me và đặt vào thư mục bot.');
+    }
+    return;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: 'not found' }));
+});
+
+server.listen(PORT, () => {
+  console.log(`${SHOP_NAME} — Zalo OA Bot đang chạy tại http://localhost:${PORT}`);
+  console.log(`Mode: ${hasRealToken() ? 'live (có token)' : 'simulate (chưa có token thật — chỉ log, không gọi API Zalo)'}`);
+  if (!hasRealSecret) console.log('Cảnh báo: chưa có APP_SECRET — webhook chạy ở chế độ DEV.');
+  console.log(`Đơn hiện tại: ${orders.length} đơn. Hàng đợi tin nhắn: ${queue.length} tin. QUEUE_DELAY_MS=${QUEUE_DELAY_MS}`);
+  if (queue.some((q) => q.status === 'cho' || q.status === 'dang_xu_ly')) {
+    for (const q of queue) if (q.status === 'dang_xu_ly') q.status = 'cho';
+    saveQueue();
+    setImmediate(() => { processQueue().catch((e) => console.error(e)); });
+  }
+});
