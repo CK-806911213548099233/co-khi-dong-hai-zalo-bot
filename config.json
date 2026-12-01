@@ -1,4 +1,3 @@
-
 APP_ID:
 "806911213548099233"
 APP_SECRET:
@@ -18,7 +17,7 @@ QUEUE_DELAY_MS:
 
 ▶
 REPLY_TEMPLATES:
-{14}
+{15}
 SHOP_NAME:
 "Cơ Khí Đông Hải"
 WORKING_DAYS:
@@ -41,3 +40,5 @@ OWNER_CHAT_ID:
 ""
 OWNER_PHONE:
 "0903394056"
+LOGO_URL:
+"https://co-khi-dong-hai.onrender.com/logo.png"
