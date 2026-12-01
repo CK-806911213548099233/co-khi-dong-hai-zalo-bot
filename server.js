@@ -65,6 +65,8 @@ let config = {
   OA_REFRESH_TOKEN: '',
   BOT_TOKEN: '',
   BOT_WEBHOOK_SECRET: '',
+  OWNER_CHAT_ID: '',
+  OWNER_PHONE: '0903394056',
   PORT: 3000,
   QUEUE_DELAY_MS: 2000,
   WORKING_START_MINUTES: 450, // 7:30
@@ -72,17 +74,19 @@ let config = {
   WORKING_DAYS: 'Thứ 2 đến thứ 7',
   REPLY_TEMPLATES: {
     chao: 'Chào anh/chị, đây là Cơ Khí Đông Hải. Anh/chị cho em xin tên và số điện thoại để em lên đơn nhé.',
-    hoi_dich_vu: 'Anh/chị cần làm gì ạ? Bên em làm gia công, hàn, cắt, tiện, phay, làm cửa sắt / cổng / lan can / kệ / chi tiết máy...',
+    hoi_dich_vu: 'Anh/chị cần làm gì ạ? Nhắn số để chọn nhé:\n1. Gia công\n2. Hàn\n3. Cắt\n4. Tiện\n5. Phay\n6. Chi tiết máy\nHoặc nhắn tên công việc khác, ví dụ: làm cửa sắt / cổng / lan can / kệ...',
     hoi_kich_thuoc: 'Anh/chị cho em xin kích thước và số lượng nhé.',
-    hoi_ngay: 'Anh/chị cần lấy vào ngày nào ạ?',
+    hoi_ngay: 'Anh/chị cần lấy vào ngày nào ạ? Nhắn số để chọn nhanh:\n1. Hôm nay\n2. Ngày mai\n3. Cuối tuần này\nHoặc nhắn ngày cụ thể, ví dụ: 05/12/2026.',
     hoi_dia_chi: 'Anh/chị cho em xin địa chỉ giao hàng / lắp đặt nhé.',
     mac_dinh: 'Cảm ơn anh/chị đã nhắn tin cho Cơ Khí Đông Hải!',
     gia: 'Dạ giá tùy kích thước, vật liệu và số lượng ạ.',
     gio_lam_viec: 'Xưởng làm việc từ 7:30 đến 17:30, thứ 2 đến thứ 7.',
     het_gio: 'Hiện tại đã ngoài giờ làm việc của xưởng (7:30 - 17:30, thứ 2 đến thứ 7).',
-    xac_nhan: 'Em tóm tắt lại đơn của anh/chị nhé:\n{summary}',
+    xac_nhan: 'Em tóm tắt lại đơn của anh/chị nhé:\n{summary}\nAnh/chị kiểm tra giúp em, nhắn 1 nếu đúng để em chốt đơn, nhắn 2 nếu sai để em nhập lại ạ.',
     da_nhan_don: 'Em đã nhận đơn {order_no} của anh/chị rồi ạ.',
     huong_dan_len_don: 'Quy trình lên đơn của xưởng: 1) tên + số điện thoại, 2) công việc cần làm, 3) kích thước / số lượng, 4) ngày cần lấy, 5) địa chỉ giao / lắp đặt.',
+    menu: 'Mục lục — anh/chị nhắn số để chọn nhé:\n1. Đặt đơn mới\n2. Kiểm tra đơn của tôi\n3. Hỏi báo giá\n4. Giờ làm việc\n5. Địa chỉ / Liên hệ xưởng\n6. Hủy đơn đang nhập\n7. Không có mục cần tìm — gặp trực tiếp chủ xưởng\nNhắn "menu" bất cứ lúc nào để xem lại mục này.',
+    help: 'Trợ giúp — các lệnh của bot Cơ Khí Đông Hải:\n/start — Bắt đầu, chào bot\n/menu — Hiện lại mục lục\n/help — Trợ giúp, xem các lệnh này\n/status — Xem trạng thái đơn của tôi và bot có đang chạy không\n/uptime — Xem bot đã chạy bao lâu\n/info — Xem thông tin đơn và thông tin xưởng\n/lienhe — Gặp trực tiếp chủ xưởng qua Zalo 0903394056\nHoặc nhắn số 1-7 trong mục lục để chọn nhanh nhé.',
   },
 };
 try {
@@ -98,6 +102,8 @@ const APP_ID = process.env.APP_ID || config.APP_ID || '';
 const APP_SECRET = process.env.APP_SECRET || config.APP_SECRET || '';
 const BOT_TOKEN = process.env.BOT_TOKEN || process.env.ZALO_BOT_TOKEN || config.BOT_TOKEN || '';
 const BOT_WEBHOOK_SECRET = process.env.BOT_WEBHOOK_SECRET || process.env.ZALO_BOT_SECRET || config.BOT_WEBHOOK_SECRET || '';
+const OWNER_CHAT_ID = process.env.OWNER_CHAT_ID || config.OWNER_CHAT_ID || '';
+const OWNER_PHONE = config.OWNER_PHONE || '0903394056';
 const SHOP_NAME = config.SHOP_NAME || 'Cơ Khí Đông Hải';
 const isPlaceholder = (v) => !v || v === '' || v.startsWith('YOUR_') || v.startsWith('PASTE_');
 const hasRealSecret = !isPlaceholder(APP_SECRET);
@@ -258,6 +264,90 @@ function pickInfoTemplate(text) {
   const templates = config.REPLY_TEMPLATES || {};
   if (/(giá|gia|bao nhiêu|bao nhieu|price|báo giá|bao gia)/.test(t)) return { key: 'gia', text: templates.gia };
   if (/(giờ|gio|mở cửa|mo cua|đóng cửa|dong cua|làm việc|lam viec|mấy giờ|may gio)/.test(t)) return { key: 'gio_lam_viec', text: templates.gio_lam_viec };
+  if (/(chủ xưởng|chu xuong|ông chủ|ong chu|chủ cửa hàng|chu cua hang|chủ shop|ai là chủ|ai la chu|tên chủ|ten chu)/.test(t)) return { key: 'chu_xuong', text: 'Chủ xưởng Cơ Khí Đông Hải là anh Hà Đông Hải, điện thoại 0903394056.' };
+  if (/(địa chỉ|dia chi|ở đâu|o dau|địa điểm|dia diem|liên hệ|lien he|số điện thoại xưởng|so dien thoai xuong)/.test(t)) return { key: 'dia_chi', text: 'Địa chỉ xưởng: 608 Lê Hồng Phong, P. Tân Đông Hiệp, TP. Hồ Chí Minh. Điện thoại: 0903394056. Email: donghaibc@gmail.com.' };
+  return null;
+}
+
+// ---------- Mục lục chọn số (Zalo Bot API chỉ gửi được text, không có nút bấm như Telegram) ----------
+// Khách nhắn "menu" / "/menu" / "/mucluc" hoặc số 1-6 để chọn, bot trả lời theo lựa chọn.
+// Trả về null nếu tin nhắn không phải lựa chọn trong mục lục.
+function handleMenuChoice(item) {
+  const templates = config.REPLY_TEMPLATES || {};
+  const text = (item.text || '').trim();
+  const lower = text.toLowerCase();
+  const userId = item.user_id;
+
+  if (/^(\/menu|menu|mục lục|muc luc|\/mucluc|0)$/.test(lower)) {
+    const firstTime = !findLatestOrder(userId);
+    return { order_no: null, template_key: 'menu', replies: firstTime ? [templates.chao, templates.menu] : [templates.menu] };
+  }
+  // Chủ xưởng nhắn /dangky để lấy chat_id của mình, điền vào OWNER_CHAT_ID trên Render
+  if (/^(\/dangky|dangky|\/mychatid|mychatid|\/admin|admin)$/.test(lower)) {
+    const ownerId = getOwnerChatId();
+    const myId = String(item.chat_id || item.user_id);
+    if (ownerId && myId === String(ownerId)) {
+      return { order_no: null, template_key: 'mac_dinh', replies: [`Bạn đã là chủ xưởng rồi. Bot sẽ gửi mọi tin nhắn của khách về chat này (Zalo ${OWNER_PHONE}).`] };
+    }
+    return { order_no: null, template_key: 'mac_dinh', replies: [`Chat ID của bạn là: ${myId}\nĐể bot gửi mọi tin nhắn của khách về cho bạn, hãy điền chat ID này vào biến môi trường OWNER_CHAT_ID trên Render (service co-khi-dong-hai > Environment), rồi bấm Save Changes. Số Zalo chủ xưởng: ${OWNER_PHONE}.`] };
+  }
+  // Lệnh gạch chéo kiểu Telegram: /start /help /status /uptime /info
+  if (/^(\/start|start)$/.test(lower)) {
+    return { order_no: null, template_key: 'chao', replies: [templates.chao, templates.menu] };
+  }
+  if (/^(\/help|help|trợ giúp|tro giup)$/.test(lower)) {
+    const firstTime = !findLatestOrder(userId);
+    return { order_no: null, template_key: 'help', replies: firstTime ? [templates.chao, templates.help] : [templates.help] };
+  }
+  if (/^(\/status|status|trạng thái|trang thai)$/.test(lower)) {
+    const latest = findLatestOrder(userId);
+    const uptimeMin = Math.floor(process.uptime() / 60);
+    const botLine = `Bot đang chạy bình thường (đã chạy ${uptimeMin} phút).`;
+    if (!latest) return { order_no: null, template_key: 'mac_dinh', replies: [botLine, 'Anh/chị chưa có đơn nào. Nhắn "1" để đặt đơn mới nhé.', templates.menu] };
+    const statusText = latest.status === 'cho' ? `đang ở vị trí số ${waitingPosition(latest)} trong hàng đợi (đang chờ làm)` : latest.status === 'dang_lam' ? 'đang làm' : latest.status === 'da_xong' ? 'đã xong' : 'đang nhập thông tin, chưa chốt';
+    return { order_no: latest.order_no, template_key: 'mac_dinh', replies: [botLine, `Đơn ${latest.order_no} của anh/chị ${statusText}.`, buildSummary(latest), templates.menu] };
+  }
+  if (/^(\/uptime|uptime)$/.test(lower)) {
+    const sec = Math.floor(process.uptime());
+    const h = Math.floor(sec / 3600); const m = Math.floor((sec % 3600) / 60); const s = sec % 60;
+    return { order_no: null, template_key: 'mac_dinh', replies: [`Bot đã chạy được ${h} giờ ${m} phút ${s} giây, đang hoạt động bình thường ạ.`, templates.menu] };
+  }
+  if (/^(\/info|info|thông tin|thong tin)$/.test(lower)) {
+    const latest = findLatestOrder(userId);
+    const shopLine = 'Cơ Khí Đông Hải — gia công cơ khí, hàn, cắt, tiện, phay, chi tiết máy. Địa chỉ: 608 Lê Hồng Phong, P. Tân Đông Hiệp, TP. Hồ Chí Minh. Điện thoại: 0903394056. Giờ làm việc: 7:30-17:30, thứ 2 đến thứ 7.';
+    if (!latest) return { order_no: null, template_key: 'mac_dinh', replies: [shopLine, 'Anh/chị chưa có đơn nào. Nhắn "1" để đặt đơn mới nhé.', templates.menu] };
+    return { order_no: latest.order_no, template_key: 'mac_dinh', replies: [shopLine, buildSummary(latest), templates.menu] };
+  }
+  if (/^(1|đặt đơn|dat don|đơn mới|don moi)$/.test(lower)) {
+    const existing = findDraftOrder(userId);
+    if (existing) return { order_no: existing.order_no, template_key: 'chao', replies: [templates.chao, templates.huong_dan_len_don] };
+    const order = createOrder(userId);
+    return { order_no: order.order_no, template_key: 'chao', replies: [templates.chao, templates.huong_dan_len_don] };
+  }
+  if (/^(2|kiểm tra đơn|kiem tra don|tra đơn|tra don|xem đơn|xem don|đơn của tôi|don cua toi|trạng thái đơn|trang thai don)$/.test(lower)) {
+    const latest = findLatestOrder(userId);
+    if (!latest) return { order_no: null, template_key: 'mac_dinh', replies: ['Anh/chị chưa có đơn nào. Nhắn "1" để đặt đơn mới nhé.', templates.menu] };
+    const statusText = latest.status === 'cho' ? `đang ở vị trí số ${waitingPosition(latest)} trong hàng đợi (đang chờ làm)` : latest.status === 'dang_lam' ? 'đang làm' : latest.status === 'da_xong' ? 'đã xong' : 'đang nhập thông tin, chưa chốt';
+    return { order_no: latest.order_no, template_key: 'mac_dinh', replies: [`Đơn ${latest.order_no} của anh/chị ${statusText}.`, buildSummary(latest)] };
+  }
+  if (/^(3|báo giá|bao gia|hỏi giá|hoi gia)$/.test(lower)) {
+    return { order_no: null, template_key: 'gia', replies: [templates.gia, 'Anh/chị nhắn "1" để đặt đơn, bot sẽ hỏi kích thước và số lượng để báo giá chính xác nhé.', templates.menu] };
+  }
+  if (/^(4|giờ làm việc|gio lam viec)$/.test(lower)) {
+    return { order_no: null, template_key: 'gio_lam_viec', replies: [templates.gio_lam_viec, templates.menu] };
+  }
+  if (/^(5|địa chỉ|dia chi|liên hệ|lien he)$/.test(lower)) {
+    return { order_no: null, template_key: 'dia_chi', replies: ['Địa chỉ xưởng: 608 Lê Hồng Phong, P. Tân Đông Hiệp, TP. Hồ Chí Minh. Điện thoại: 0903394056. Email: donghaibc@gmail.com.', templates.menu] };
+  }
+  if (/^(6|hủy|huy|hủy đơn|huy don|bắt đầu lại|bat dau lai)$/.test(lower)) {
+    const draftIdx = orders.findIndex((o) => o.user_id === userId && o.status === 'dang_nhap');
+    if (draftIdx >= 0) { orders.splice(draftIdx, 1); saveOrders(); }
+    return { order_no: null, template_key: 'menu', replies: ['Dạ, em đã hủy đơn đang nhập. Anh/chị chọn lại nhé.', templates.menu] };
+  }
+  // Không có mục khách cần -> dẫn tới Zalo chủ xưởng 0903394056
+  if (/^(7|không có|khong co|không tìm thấy|khong tim thay|không có mục|khong co muc|mục khác|muc khac|cần khác|can khac|gặp chủ|gap chu|gặp người|gap nguoi|tư vấn trực tiếp|tu van truc tiep|liên hệ trực tiếp|lien he truc tiep|chat với chủ|chat voi chu|\/lienhe|lienhe)$/.test(lower)) {
+    return { order_no: null, template_key: 'lienhe', replies: ['Dạ, nếu mục anh/chị cần không có trong danh sách, anh/chị nhắn trực tiếp cho chủ xưởng qua Zalo số 0903394056 nhé: https://zalo.me/0903394056 — Anh Hà Đông Hải sẽ tư vấn trực tiếp cho anh/chị ạ. Hoặc nhắn "menu" để quay lại mục lục.'] };
+  }
   return null;
 }
 
@@ -267,6 +357,54 @@ function handleOrderMessage(item) {
   const text = (item.text || '').trim();
   const userId = item.user_id;
   const lower = text.toLowerCase();
+
+  // Lựa chọn bấm số ở từng bước lên đơn — ưu tiên trước mục lục chung,
+  // vì số 1-6 ở đây là lựa chọn cho bước hiện tại, không phải mục lục.
+  // Zalo không có nút bấm như Telegram, nên khách nhắn số để chọn.
+  const draftForChoice = findDraftOrder(userId);
+  if (draftForChoice) {
+    const stepForChoice = draftForChoice.step || 'hoi_ten_sdt';
+    if (stepForChoice === 'hoi_dich_vu' && /^[1-6]$/.test(lower)) {
+      const services = { 1: 'Gia công', 2: 'Hàn', 3: 'Cắt', 4: 'Tiện', 5: 'Phay', 6: 'Chi tiết máy' };
+      draftForChoice.service = services[lower];
+      draftForChoice.step = 'hoi_kich_thuoc';
+      draftForChoice.updated_at = new Date().toISOString();
+      saveOrders();
+      return { order_no: draftForChoice.order_no, template_key: 'hoi_kich_thuoc', replies: [templates.hoi_kich_thuoc] };
+    }
+    if (stepForChoice === 'hoi_ngay' && /^[1-3]$/.test(lower)) {
+      const today = new Date(Date.now() + 7 * 60 * 60 * 1000);
+      const fmt = (d) => `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${d.getUTCFullYear()}`;
+      const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
+      const saturday = new Date(today.getTime());
+      while (saturday.getUTCDay() !== 6) saturday.setUTCDate(saturday.getUTCDate() + 1);
+      const dates = { 1: `Hôm nay (${fmt(today)})`, 2: `Ngày mai (${fmt(tomorrow)})`, 3: `Cuối tuần này (${fmt(saturday)})` };
+      draftForChoice.due_date = dates[lower];
+      draftForChoice.step = 'hoi_dia_chi';
+      draftForChoice.updated_at = new Date().toISOString();
+      saveOrders();
+      return { order_no: draftForChoice.order_no, template_key: 'hoi_dia_chi', replies: [templates.hoi_dia_chi] };
+    }
+    if (stepForChoice === 'xac_nhan' && lower === '1') {
+      draftForChoice.status = 'cho';
+      draftForChoice.step = 'hoan_thanh';
+      draftForChoice.updated_at = new Date().toISOString();
+      saveOrders();
+      const doneText = fillTemplate(templates.da_nhan_don, draftForChoice);
+      return { order_no: draftForChoice.order_no, template_key: 'da_nhan_don', replies: [doneText, buildSummary(draftForChoice), templates.menu] };
+    }
+    if (stepForChoice === 'xac_nhan' && lower === '2') {
+      draftForChoice.step = 'hoi_ten_sdt';
+      draftForChoice.updated_at = new Date().toISOString();
+      saveOrders();
+      return { order_no: draftForChoice.order_no, template_key: 'chao', replies: ['Dạ, anh/chị nhắn lại giúp em tên và số điện thoại để em sửa đơn nhé.'] };
+    }
+  }
+
+  // Mục lục chọn số — ưu tiên trước luồng lên đơn, để khách nhắn "menu"
+  // hoặc số 1-6 bất cứ lúc nào cũng được trả lời đúng lựa chọn.
+  const menuResult = handleMenuChoice(item);
+  if (menuResult) return menuResult;
 
   // Khách muốn đặt đơn mới sau khi đã có đơn chờ
   if (/^(đặt thêm|dat them|đơn mới|don moi|đặt đơn mới)/.test(lower)) {
@@ -284,7 +422,7 @@ function handleOrderMessage(item) {
       return { order_no: latest.order_no, template_key: 'mac_dinh', replies: [statusMsg] };
     }
     order = createOrder(userId);
-    const replies = [templates.chao, templates.huong_dan_len_don];
+    const replies = [templates.chao, templates.huong_dan_len_don, templates.menu];
     if (isOutsideWorkingHours()) replies.push(templates.het_gio);
     return { order_no: order.order_no, template_key: 'chao', replies };
   }
@@ -293,10 +431,13 @@ function handleOrderMessage(item) {
   const step = order.step || 'hoi_ten_sdt';
 
   // Khách hỏi giá / giờ giữa chừng: trả lời thông tin rồi hỏi lại bước hiện tại, không mất bước
-  if (step !== 'hoi_dich_vu') {
+  // Ngoại lệ: ở bước tên+SĐT mà tin nhắn có kèm số điện thoại (vd "Gia Minh 090...") thì
+  // ưu tiên nhận tên+SĐT trước — tránh nhầm tên chứa "gia" thành hỏi giá.
+  const hasPhoneNumber = /(0\d{9}|\+84\d{9,10}|84\d{9})/.test(text);
+  if (step !== 'hoi_dich_vu' && !(step === 'hoi_ten_sdt' && hasPhoneNumber)) {
     const info = pickInfoTemplate(text);
     if (info) {
-      const repeatQ = templates[step] || templates.mac_dinh;
+      const repeatQ = templates[step] || (step === 'hoi_ten_sdt' ? templates.chao : templates.mac_dinh);
       return { order_no: order.order_no, template_key: info.key, replies: [info.text, repeatQ] };
     }
   }
@@ -363,7 +504,7 @@ function handleOrderMessage(item) {
       saveOrders();
       const doneText = fillTemplate(templates.da_nhan_don, order);
       const summaryText = buildSummary(order);
-      return { order_no: order.order_no, template_key: 'da_nhan_don', replies: [doneText, summaryText] };
+      return { order_no: order.order_no, template_key: 'da_nhan_don', replies: [doneText, summaryText, templates.menu] };
     }
     // Khách nhắn gì khác ở bước xác nhận -> nhắc lại tóm tắt
     const confirmText = fillTemplate(templates.xac_nhan || 'Em tóm tắt lại đơn:\n{summary}', order);
@@ -480,6 +621,28 @@ async function sendReply(item, text) {
   return sendZaloMessage(item.user_id, text);
 }
 
+// ---------- Chuyển tiếp tin nhắn khách về cho chủ xưởng ----------
+// Bot API chỉ gửi được tới chat_id (không gửi được tới số điện thoại).
+// Chủ xưởng nhắn "/dangky" cho bot để lấy chat_id của mình, rồi điền
+// chat_id đó vào biến môi trường OWNER_CHAT_ID trên Render. Sau đó bot
+// sẽ gửi bản sao mọi tin nhắn của khách (và đơn đã chốt) về chat đó.
+// Số điện thoại chủ xưởng 0903394056 chỉ dùng để hiển thị cho khách,
+// không dùng để gửi tin qua Bot API.
+function getOwnerChatId() { return OWNER_CHAT_ID || ''; }
+async function notifyOwner(item, result) {
+  const ownerId = getOwnerChatId();
+  if (!ownerId || item.channel !== 'bot') return;
+  if (String(item.chat_id || item.user_id) === String(ownerId)) return;
+  const who = item.display_name ? `${item.display_name} (${item.chat_id || item.user_id})` : String(item.chat_id || item.user_id);
+  let text = `[Tin khách] ${who}: ${item.text || ''}`;
+  if (result && result.order_no) text += `\nĐơn: ${result.order_no}`;
+  if (result && result.template_key === 'da_nhan_don') {
+    const order = orders.find((o) => o.order_no === result.order_no);
+    if (order) text += `\nĐơn đã chốt:\n${buildSummary(order)}`;
+  }
+  try { await sendBotMessage(ownerId, text); } catch (e) { console.warn('[owner] Không gửi được tin cho chủ xưởng:', e.message); }
+}
+
 // ---------- Xử lý hàng đợi tuần tự ----------
 let isProcessing = false;
 async function processQueue() {
@@ -498,6 +661,8 @@ async function processQueue() {
       for (const msg of result.replies) {
         sent.push(await sendReply(item, msg));
       }
+      // Gửi bản sao tin khách về cho chủ xưởng (nếu đã đăng ký OWNER_CHAT_ID)
+      await notifyOwner(item, result);
 
       item.status = 'da_tra_loi';
       item.template_key = result.template_key;
@@ -576,6 +741,7 @@ const server = http.createServer(async (req, res) => {
       mode: hasRealToken() ? 'live' : 'simulate-no-token',
       has_bot_token: hasBotToken(),
       bot_mode: hasBotToken() ? 'live' : 'simulate-no-bot-token',
+      has_owner: !!getOwnerChatId(),
       oa_id: OA_ID || null,
     }));
     return;
