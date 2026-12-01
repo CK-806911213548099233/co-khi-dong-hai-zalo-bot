@@ -90,8 +90,8 @@ let config = {
     xac_nhan: 'Em tóm tắt lại đơn của anh/chị nhé:\n{summary}\nAnh/chị kiểm tra giúp em, nhắn 1 nếu đúng để em chốt đơn, nhắn 2 nếu sai để em nhập lại ạ.',
     da_nhan_don: 'Em đã nhận đơn {order_no} của anh/chị rồi ạ.',
     huong_dan_len_don: 'Quy trình lên đơn của xưởng:\n1) Tên + số điện thoại\n2) Công việc cần làm\n3) Kích thước / số lượng\n4) Ngày cần lấy\n5) Địa chỉ giao / lắp đặt\nHoặc gửi đơn qua email: donghaibc@gmail.com',
-    menu: 'Mục lục — anh/chị nhắn số để chọn nhé:\n1. Đặt đơn mới\n2. Kiểm tra đơn của tôi\n3. Hỏi báo giá\n4. Giờ làm việc\n5. Địa chỉ / Liên hệ xưởng\n6. Hủy đơn đang nhập\n7. Không có mục cần tìm — gặp trực tiếp chủ xưởng\nNhắn "menu" bất cứ lúc nào để xem lại mục này.',
-    help: 'Trợ giúp — các lệnh của bot Cơ Khí Đông Hải:\n/start — Bắt đầu, chào bot\n/menu — Hiện lại mục lục\n/help — Trợ giúp, xem các lệnh này\n/status — Xem trạng thái đơn của tôi và bot có đang chạy không\n/uptime — Xem bot đã chạy bao lâu\n/info — Xem thông tin đơn và thông tin xưởng\n/lienhe — Gặp trực tiếp chủ xưởng qua Zalo 0903394056\nHoặc nhắn số 1-7 trong mục lục để chọn nhanh nhé.',
+    menu: 'Mục lục — anh/chị nhắn số để chọn nhé:\n0. Chat với trợ lý\n1. Đặt đơn mới\n2. Kiểm tra đơn của tôi\n3. Hỏi báo giá\n4. Giờ làm việc\n5. Địa chỉ / Liên hệ xưởng\n6. Hủy đơn đang nhập\n7. Không có mục cần tìm — gặp trực tiếp chủ xưởng\nNhắn "menu" bất cứ lúc nào để xem lại mục này.',
+    help: 'Trợ giúp — các lệnh của bot Cơ Khí Đông Hải:\n/start — Bắt đầu, chào bot\n/menu — Hiện lại mục lục\n/help — Trợ giúp, xem các lệnh này\n/status — Xem trạng thái đơn của tôi và bot có đang chạy không\n/uptime — Xem bot đã chạy bao lâu\n/info — Xem thông tin đơn và thông tin xưởng\n/lienhe — Gặp trực tiếp chủ xưởng qua Zalo 0903394056\nHoặc nhắn số 0-7 trong mục lục để chọn nhanh nhé.',
   },
 };
 try {
@@ -172,6 +172,56 @@ function saveQueue() {
 function nextPosition() {
   if (queue.length === 0) return 1;
   return Math.max(...queue.map((q) => q.position || 0)) + 1;
+}
+
+// ---------- Danh bạ khách hàng (customers.json) ----------
+// Mọi khách nhắn cho bot đều được lưu id (chat_id), tên hiển thị, lần nhắn gần nhất.
+// Dùng cho /khach, /nhan, /cam, /tamcam, /bocam. Lưu ý: file này nằm trên đĩa
+// Render gói miễn phí nên sẽ mất khi server khởi động lại / deploy lại.
+const CUSTOMERS_PATH = path.join(DIR, 'customers.json');
+let customers = [];
+try {
+  if (fs.existsSync(CUSTOMERS_PATH)) {
+    const data = JSON.parse(fs.readFileSync(CUSTOMERS_PATH, 'utf8'));
+    customers = Array.isArray(data) ? data : data.customers || [];
+  }
+} catch (e) { console.warn('[customers] Không đọc được customers.json:', e.message); customers = []; }
+function saveCustomers() {
+  try { fs.writeFileSync(CUSTOMERS_PATH, JSON.stringify(customers, null, 2), 'utf8'); }
+  catch (e) { console.error('[customers] Không lưu được customers.json:', e.message); }
+}
+function normText(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd'); }
+function upsertCustomer(item) {
+  const chatId = String(item.chat_id || item.user_id || '');
+  // Không lưu chính chủ xưởng vào danh bạ khách
+  if (!chatId || chatId === String(OWNER_CHAT_ID || '')) return null;
+  const now = new Date().toISOString();
+  let c = customers.find((x) => x.chat_id === chatId);
+  if (!c) {
+    c = { chat_id: chatId, display_name: item.display_name || '', first_seen: now, last_seen: now, message_count: 0, banned: false, ban_until: null, ban_reason: '' };
+    customers.push(c);
+  }
+  if (item.display_name && !c.display_name) c.display_name = item.display_name;
+  c.last_seen = now;
+  c.message_count = (c.message_count || 0) + 1;
+  saveCustomers();
+  return c;
+}
+function customerName(c) {
+  const order = orders.filter((o) => String(o.user_id) === c.chat_id && o.name).slice(-1)[0];
+  return (order && order.name) || c.display_name || '(chưa rõ tên)';
+}
+function findCustomer(query) {
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const byId = customers.filter((c) => c.chat_id === q);
+  if (byId.length) return byId;
+  if (/^DH-\d+$/i.test(q)) {
+    const o = orders.find((x) => x.order_no.toUpperCase() === q.toUpperCase());
+    if (o) return customers.filter((c) => c.chat_id === String(o.user_id));
+  }
+  const nq = normText(q);
+  return customers.filter((c) => normText(customerName(c)).includes(nq));
 }
 
 // ---------- Đơn hàng (orders.json) ----------
@@ -290,7 +340,7 @@ function handleMenuChoice(item) {
   const lower = text.toLowerCase();
   const userId = item.user_id;
 
-  if (/^(\/menu|menu|mục lục|muc luc|\/mucluc|0)$/.test(lower)) {
+  if (/^(\/menu|menu|mục lục|muc luc|\/mucluc)$/.test(lower)) {
     const firstTime = !findLatestOrder(userId);
     return { order_no: null, template_key: 'menu', replies: firstTime ? [templates.chao, templates.menu] : [templates.menu] };
   }
@@ -299,7 +349,7 @@ function handleMenuChoice(item) {
     const ownerId = getOwnerChatId();
     const myId = String(item.chat_id || item.user_id);
     if (ownerId && myId === String(ownerId)) {
-      return { order_no: null, template_key: 'mac_dinh', replies: [`Bạn đã là chủ xưởng rồi. Bot sẽ gửi mọi tin nhắn của khách về chat này (Zalo ${OWNER_PHONE}).`] };
+      return { order_no: null, template_key: 'mac_dinh', replies: [`Bạn đã là chủ xưởng rồi. Bot sẽ gửi mọi tin nhắn của khách về chat này (Zalo ${OWNER_PHONE}).\nLệnh chủ xưởng: /gui DH-001 <tin nhắn> — gửi tin cho khách theo số đơn; /gui_anh DH-001 — gửi ảnh cho khách; /nhan <tên khách> <tin nhắn> — gửi tin cho khách theo tên; /khach — xem danh sách khách; /cam <tên khách> — cấm khách; /tamcam <tên khách> <số phút> — cấm tạm thời; /bocam <tên khách> — gỡ cấm.`] };
     }
     return { order_no: null, template_key: 'mac_dinh', replies: [`Chat ID của bạn là: ${myId}\nĐể bot gửi mọi tin nhắn của khách về cho bạn, hãy điền chat ID này vào biến môi trường OWNER_CHAT_ID trên Render (service co-khi-dong-hai > Environment), rồi bấm Save Changes. Số Zalo chủ xưởng: ${OWNER_PHONE}.`] };
   }
@@ -319,6 +369,104 @@ function handleMenuChoice(item) {
     }
     if (!guiMatch[3]) return { order_no: target.order_no, template_key: 'mac_dinh', replies: ['Anh nhắn theo dạng: /gui DH-001 <tin nhắn muốn gửi cho khách>'] };
     return { order_no: target.order_no, template_key: 'gui', sendTo: { chatId: target.user_id, text: guiMatch[3] }, replies: [`Đã gửi tin cho khách của đơn ${target.order_no}.`] };
+  }
+  // Chủ xưởng nhắn tin cho khách theo TÊN: /nhan <tên khách> <tin nhắn>
+  // và xem danh sách khách: /khach [tên cần tìm]. Chỉ chủ xưởng mới dùng được.
+  const nhanMatch = text.match(/^\/nhan\s+(.+)$/i);
+  if (nhanMatch) {
+    const ownerId = getOwnerChatId();
+    const myId = String(item.chat_id || item.user_id);
+    if (!ownerId || myId !== String(ownerId)) {
+      return { order_no: null, template_key: 'mac_dinh', replies: ['Lệnh này chỉ chủ xưởng mới dùng được. Chủ xưởng nhắn /dangky để lấy chat ID, rồi điền vào OWNER_CHAT_ID trên Render trước nhé.'] };
+    }
+    const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+    const rest = nhanMatch[1].trim();
+    // Tách tên khách và tin nhắn: tên là 1-3 từ đầu, còn lại là tin nhắn.
+    // Khách tên có tối đa 3 từ (vd "Gia Minh", "Nguyễn Văn An"); tin nhắn là phần sau.
+    const words = rest.split(/\s+/);
+    let target = null;
+    let msg = '';
+    let nameQuery = '';
+    for (let take = Math.min(3, words.length - 1); take >= 1; take--) {
+      const q = words.slice(0, take).join(' ');
+      const found = orders.filter((o) => o.name && norm(o.name).includes(norm(q)));
+      if (found.length === 1) { target = found[0]; nameQuery = q; msg = words.slice(take).join(' '); break; }
+      if (found.length > 1) {
+        const list = found.slice(-5).map((o) => `${o.order_no} — ${o.name} — ${o.phone || 'chưa có SĐT'}`).join('\n');
+        return { order_no: null, template_key: 'mac_dinh', replies: [`Có ${found.length} khách tên "${q}":\n${list}\nAnh nhắn /gui <số đơn> <tin nhắn> để gửi cho 1 khách nhé.`] };
+      }
+    }
+    if (!target) return { order_no: null, template_key: 'mac_dinh', replies: [`Không tìm thấy khách nào tên "${rest}". Anh nhắn /khach để xem danh sách khách nhé.`] };
+    if (!msg) return { order_no: target.order_no, template_key: 'mac_dinh', replies: [`Anh nhắn theo dạng: /nhan ${nameQuery} <tin nhắn muốn gửi cho khách>`] };
+    return { order_no: target.order_no, template_key: 'gui', sendTo: { chatId: target.user_id, text: msg }, replies: [`Đã gửi tin cho ${target.name} (đơn ${target.order_no}).`] };
+  }
+  // Chủ xưởng xem danh sách khách (mọi khách đã nhắn cho bot đều được lưu id): /khach hoặc /khach <tên cần tìm>
+  const khachMatch = text.match(/^\/khach(?:\s+(.+))?$/i);
+  if (khachMatch) {
+    const ownerId = getOwnerChatId();
+    const myId = String(item.chat_id || item.user_id);
+    if (!ownerId || myId !== String(ownerId)) {
+      return { order_no: null, template_key: 'mac_dinh', replies: ['Lệnh này chỉ chủ xưởng mới dùng được.'] };
+    }
+    let list = customers.slice().sort((a, b) => (a.last_seen < b.last_seen ? 1 : -1));
+    if (khachMatch[1]) list = list.filter((c) => normText(customerName(c)).includes(normText(khachMatch[1])) || c.chat_id === khachMatch[1]);
+    if (!list.length) return { order_no: null, template_key: 'mac_dinh', replies: ['Chưa có khách nào.'] };
+    const lines = list.slice(0, 10).map((c) => {
+      const o = orders.filter((x) => String(x.user_id) === c.chat_id).slice(-1)[0];
+      return `${customerName(c)} — ${o && o.phone ? o.phone : 'chưa có SĐT'} — ${o ? o.order_no : 'chưa có đơn'}${c.banned ? ' — ĐANG BỊ CẤM' : ''}`;
+    }).join('\n');
+    return { order_no: null, template_key: 'mac_dinh', replies: [`Danh sách khách:\n${lines}\nNhắn /nhan <tên khách> <tin nhắn> để gửi tin cho khách; /cam <tên khách> để cấm, /tamcam <tên khách> <số phút> để cấm tạm thời, /bocam <tên khách> để gỡ cấm.`] };
+  }
+  // Chủ xưởng cấm / gỡ cấm khách: /cam <tên/chat_id/DH-xxx> [lý do], /tamcam <tên> <số phút> [lý do], /bocam <tên/chat_id/DH-xxx>
+  const camMatch = text.match(/^\/(cam|tamcam|bocam)\s+(.+)$/i);
+  if (camMatch) {
+    const ownerId = getOwnerChatId();
+    const myId = String(item.chat_id || item.user_id);
+    if (!ownerId || myId !== String(ownerId)) {
+      return { order_no: null, template_key: 'mac_dinh', replies: ['Lệnh này chỉ chủ xưởng mới dùng được.'] };
+    }
+    const cmd = camMatch[1].toLowerCase();
+    const rest = camMatch[2].trim();
+    if (cmd === 'bocam') {
+      const found = findCustomer(rest);
+      if (!found.length) return { order_no: null, template_key: 'mac_dinh', replies: [`Không tìm thấy khách nào tên "${rest}".`] };
+      if (found.length > 1) {
+        const list = found.slice(0, 5).map((c) => `${customerName(c)} — ${c.chat_id}`).join('\n');
+        return { order_no: null, template_key: 'mac_dinh', replies: [`Có ${found.length} khách khớp:\n${list}\nAnh nhắn /bocam <chat_id> để gỡ cấm 1 khách nhé.`] };
+      }
+      const c = found[0];
+      c.banned = false; c.ban_until = null; c.ban_reason = '';
+      saveCustomers();
+      return { order_no: null, template_key: 'mac_dinh', replies: [`Đã gỡ cấm cho ${customerName(c)}.`] };
+    }
+    let minutes = 0;
+    let query = rest;
+    let reason = '';
+    if (cmd === 'tamcam') {
+      const m = rest.match(/^(.*?)\s+(\d+)(?:\s+(.*))?$/);
+      if (!m || !parseInt(m[2], 10)) return { order_no: null, template_key: 'mac_dinh', replies: ['Anh nhắn theo dạng: /tamcam <tên khách> <số phút> [lý do], ví dụ: /tamcam Gia Minh 60'] };
+      query = m[1]; minutes = parseInt(m[2], 10); reason = m[3] || '';
+    }
+    // Tìm khách theo tên dài nhất khớp trước (tên 1-3 từ), phần còn lại là lý do
+    const words = query.split(/\s+/);
+    let found = [];
+    let nameQuery = query;
+    for (let take = Math.min(3, words.length); take >= 1; take--) {
+      const q = words.slice(0, take).join(' ');
+      const f = findCustomer(q);
+      if (f.length) { found = f; nameQuery = q; if (cmd === 'cam') reason = words.slice(take).join(' '); break; }
+    }
+    if (!found.length) return { order_no: null, template_key: 'mac_dinh', replies: [`Không tìm thấy khách nào tên "${query}". Anh nhắn /khach để xem danh sách khách nhé.`] };
+    if (found.length > 1) {
+      const list = found.slice(0, 5).map((c) => `${customerName(c)} — ${c.chat_id}`).join('\n');
+      return { order_no: null, template_key: 'mac_dinh', replies: [`Có ${found.length} khách tên "${nameQuery}":\n${list}\nAnh nhắn /cam <chat_id> để cấm 1 khách nhé.`] };
+    }
+    const c = found[0];
+    c.banned = true;
+    c.ban_until = cmd === 'tamcam' ? new Date(Date.now() + minutes * 60000).toISOString() : null;
+    c.ban_reason = reason;
+    saveCustomers();
+    return { order_no: null, template_key: 'mac_dinh', replies: [`Đã ${cmd === 'tamcam' ? `cấm tạm thời ${customerName(c)} trong ${minutes} phút` : `cấm ${customerName(c)}`}${reason ? ` (lý do: ${reason})` : ''}.`] };
   }
   // Lệnh gạch chéo kiểu Telegram: /start /help /status /uptime /info
   if (/^(\/start|start)$/.test(lower)) {
@@ -350,6 +498,14 @@ function handleMenuChoice(item) {
   // Khách nhắn "xem ảnh" / "logo" -> bot gửi ảnh logo (do chủ xưởng điều khiển: ảnh lấy từ LOGO_URL)
   if (/^(xem ảnh|xem anh|ảnh|hình|logo|ảnh mẫu|anh mau|ảnh xưởng|anh xuong|xem logo)$/.test(lower)) {
     return { order_no: null, template_key: 'photo', photoUrl: LOGO_URL, photoCaption: 'Logo Cơ Khí Đông Hải — gia công cơ khí, hàn, cắt, tiện, phay, chi tiết máy theo yêu cầu.', replies: [templates.menu] };
+  }
+  // Mục 0: chat với trợ lý — khách trò chuyện tự do, tin được gửi cho trợ lý trả lời
+  if (/^(0|chat với trợ lý|chat voi tro ly|trợ lý|tro ly|chat với bạn|chat voi ban|chat|trò chuyện|tro chuyen)$/.test(lower)) {
+    const target = findDraftOrder(userId) || findLatestOrder(userId) || createOrder(userId);
+    target.chat_mode = true;
+    target.updated_at = new Date().toISOString();
+    saveOrders();
+    return { order_no: target.order_no, template_key: 'chat_tro_ly', replies: ['Dạ, anh/chị cứ nhắn tin ở đây, trợ lý của xưởng sẽ trò chuyện và trả lời anh/chị ạ. Anh/chị muốn đặt đơn thì nhắn "1" nhé.'] };
   }
   if (/^(1|đặt đơn|dat don|đơn mới|don moi)$/.test(lower)) {
     const existing = findDraftOrder(userId);
@@ -390,6 +546,31 @@ function handleOrderMessage(item) {
   const text = (item.text || '').trim();
   const userId = item.user_id;
   const lower = text.toLowerCase();
+
+  // Khách bị cấm: không xử lý luồng lên đơn, chỉ báo bị khóa (chủ xưởng vẫn nhận được tin này)
+  const customer = customers.find((c) => c.chat_id === String(item.chat_id || item.user_id));
+  if (customer && customer.banned) {
+    if (customer.ban_until && Date.now() > new Date(customer.ban_until).getTime()) {
+      customer.banned = false; customer.ban_until = null; customer.ban_reason = '';
+      saveCustomers();
+    } else {
+      const untilText = customer.ban_until ? ` đến ${new Date(customer.ban_until).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}` : '';
+      return { order_no: null, template_key: 'banned', replies: [`Tài khoản của anh/chị hiện đang bị tạm khóa${untilText}. Anh/chị vui lòng liên hệ chủ xưởng qua Zalo 0903394056 hoặc email donghaibc@gmail.com ạ.`] };
+    }
+  }
+
+  // Khách đang ở chế độ chat với trợ lý (đã chọn mục 0): tin nhắn là trò chuyện tự do,
+  // gửi cho trợ lý trả lời, không đưa vào luồng lên đơn. Nhắn số 0-7 hoặc "menu" để thoát.
+  const chatOrder = findDraftOrder(userId) || findLatestOrder(userId);
+  if (chatOrder && chatOrder.chat_mode) {
+    if (/^(menu|0|1|2|3|4|5|6|7)$/.test(lower)) {
+      chatOrder.chat_mode = false;
+      chatOrder.updated_at = new Date().toISOString();
+      saveOrders();
+    } else {
+      return { order_no: chatOrder.order_no, template_key: 'chat_tro_ly', replies: ['Dạ, em đã gửi tin của anh/chị cho trợ lý rồi ạ, trợ lý sẽ trả lời anh/chị sớm nhé.'] };
+    }
+  }
 
   // Lựa chọn bấm số ở từng bước lên đơn — ưu tiên trước mục lục chung,
   // vì số 1-6 ở đây là lựa chọn cho bước hiện tại, không phải mục lục.
@@ -705,6 +886,10 @@ async function notifyOwner(item, result) {
   const who = item.display_name ? `${item.display_name} (${item.chat_id || item.user_id})` : String(item.chat_id || item.user_id);
   let text = result && result.template_key === 'khong_hieu'
     ? `[Bot không hiểu — cần chủ trả lời] ${who}: ${item.text || ''}`
+    : result && result.template_key === 'chat_tro_ly'
+    ? `[Chat với trợ lý] ${who}: ${item.text || ''}`
+    : result && result.template_key === 'banned'
+    ? `[Khách bị cấm nhắn tin] ${who}: ${item.text || ''}`
     : `[Tin khách] ${who}: ${item.text || ''}`;
   if (result && result.order_no) text += `\nĐơn: ${result.order_no}`;
   if (result && result.template_key === 'da_nhan_don') {
@@ -727,6 +912,7 @@ async function processQueue() {
       saveQueue();
       console.log(`[queue] Đang xử lý vị trí #${item.position} — ${item.user_id}: ${item.text}`);
 
+      upsertCustomer(item);
       const result = handleOrderMessage(item);
       const sent = [];
       if (result.photoUrl && item.channel === 'bot') {
@@ -843,6 +1029,13 @@ const server = http.createServer(async (req, res) => {
     if (statusFilter) list = list.filter((o) => o.status === statusFilter);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ total: list.length, orders: list }, null, 2));
+    return;
+  }
+
+  // Danh bạ khách hàng đã nhắn cho bot (id đã lưu): GET /customers
+  if (req.method === 'GET' && pathname === '/customers') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ total: customers.length, customers }, null, 2));
     return;
   }
 
