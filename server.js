@@ -26,6 +26,18 @@
  *  - Refresh token POST https://oauth.zaloapp.com/v4/oa/access_token
  *    (access token 3600s, refresh token 90 ngày), lưu vào token.json.
  *
+ * Kỹ thuật Zalo Bot Creator (thêm ngày 2026-12-01, dùng chung luồng
+ * nhận đơn và hàng đợi FIFO với OA):
+ *  - Webhook POST /webhook/bot, trả HTTP 200 ngay rồi mới xử lý.
+ *  - Verify header X-Bot-Api-Secret-Token bằng BOT_WEBHOOK_SECRET
+ *    (Secret Token 8-256 ký tự đã đặt trong Bot Creator).
+ *  - Nhận event message.text.received: message.text, message.chat.id
+ *    (PRIVATE hoặc GROUP), message.from.display_name, message.message_id.
+ *  - Gửi tin POST https://bot-api.zaloplatforms.com/bot<BOT_TOKEN>/sendMessage
+ *    với {chat_id, text} (tối đa 2000 ký tự).
+ *  - BOT_TOKEN và BOT_WEBHOOK_SECRET chỉ điền trong biến môi trường
+ *    Render, KHÔNG gửi qua chat, KHÔNG commit vào repo.
+ *
  * QUAN TRỌNG: Chỉ dùng cho Zalo OA chính thức. Không dùng cho tài khoản
  * Zalo cá nhân — Zalo không có API cho tài khoản cá nhân và cấm đăng nhập
  * bằng phần mềm bên thứ ba. Bot chỉ chạy được sau khi có OA + App + token.
@@ -51,6 +63,8 @@ let config = {
   APP_SECRET: '',
   OA_ACCESS_TOKEN: '',
   OA_REFRESH_TOKEN: '',
+  BOT_TOKEN: '',
+  BOT_WEBHOOK_SECRET: '',
   PORT: 3000,
   QUEUE_DELAY_MS: 2000,
   WORKING_START_MINUTES: 450, // 7:30
@@ -82,6 +96,8 @@ const QUEUE_DELAY_MS = parseInt(process.env.QUEUE_DELAY_MS || config.QUEUE_DELAY
 const OA_ID = process.env.OA_ID || config.OA_ID || '';
 const APP_ID = process.env.APP_ID || config.APP_ID || '';
 const APP_SECRET = process.env.APP_SECRET || config.APP_SECRET || '';
+const BOT_TOKEN = process.env.BOT_TOKEN || process.env.ZALO_BOT_TOKEN || config.BOT_TOKEN || '';
+const BOT_WEBHOOK_SECRET = process.env.BOT_WEBHOOK_SECRET || process.env.ZALO_BOT_SECRET || config.BOT_WEBHOOK_SECRET || '';
 const SHOP_NAME = config.SHOP_NAME || 'Cơ Khí Đông Hải';
 const isPlaceholder = (v) => !v || v === '' || v.startsWith('YOUR_') || v.startsWith('PASTE_');
 const hasRealSecret = !isPlaceholder(APP_SECRET);
@@ -122,6 +138,8 @@ function saveToken() {
   catch (e) { console.error('[token] Không lưu được token.json:', e.message); }
 }
 function hasRealToken() { return !isPlaceholder(tokenState.access_token); }
+function hasBotToken() { return !isPlaceholder(BOT_TOKEN); }
+function hasBotWebhookSecret() { return !isPlaceholder(BOT_WEBHOOK_SECRET); }
 
 // ---------- Hàng đợi tin nhắn FIFO (queue.json) ----------
 let queue = [];
@@ -440,6 +458,28 @@ async function sendZaloMessage(userId, text) {
   return { simulated: false, status: res.status, body: res.body };
 }
 
+// ---------- Gửi tin qua Zalo Bot Creator API ----------
+// POST https://bot-api.zaloplatforms.com/bot<BOT_TOKEN>/sendMessage
+// Body: {chat_id, text} — text tối đa 2000 ký tự.
+// chat_id là message.chat.id trong webhook (PRIVATE hoặc GROUP).
+async function sendBotMessage(chatId, text) {
+  const short = String(text || '').slice(0, 2000);
+  if (!hasBotToken()) {
+    console.log(`[SIMULATE-BOT] Gửi cho chat ${chatId}: ${short}`);
+    return { simulated: true, channel: 'bot', chat_id: chatId, text: short };
+  }
+  const url = `https://bot-api.zaloplatforms.com/bot${BOT_TOKEN}/sendMessage`;
+  const res = await postJson(url, {}, { chat_id: String(chatId), text: short });
+  console.log(`[bot] Gửi cho chat ${chatId} -> HTTP ${res.status}: ${res.body}`);
+  return { simulated: false, channel: 'bot', status: res.status, body: res.body };
+}
+
+// Gửi trả lời theo kênh của tin nhắn gốc: 'bot' dùng Bot API, còn lại dùng OA.
+async function sendReply(item, text) {
+  if (item.channel === 'bot') return sendBotMessage(item.chat_id || item.user_id, text);
+  return sendZaloMessage(item.user_id, text);
+}
+
 // ---------- Xử lý hàng đợi tuần tự ----------
 let isProcessing = false;
 async function processQueue() {
@@ -456,7 +496,7 @@ async function processQueue() {
       const result = handleOrderMessage(item);
       const sent = [];
       for (const msg of result.replies) {
-        sent.push(await sendZaloMessage(item.user_id, msg));
+        sent.push(await sendReply(item, msg));
       }
 
       item.status = 'da_tra_loi';
@@ -534,6 +574,8 @@ const server = http.createServer(async (req, res) => {
       waiting_orders: orders.filter((o) => o.status === 'cho').length,
       has_token: hasRealToken(),
       mode: hasRealToken() ? 'live' : 'simulate-no-token',
+      has_bot_token: hasBotToken(),
+      bot_mode: hasBotToken() ? 'live' : 'simulate-no-bot-token',
       oa_id: OA_ID || null,
     }));
     return;
@@ -543,7 +585,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
       total: queue.length,
-      queue: queue.map((q) => ({ position: q.position, user_id: q.user_id, text: q.text, msg_id: q.msg_id, received_at: q.received_at, status: q.status, template_key: q.template_key || null, order_no: q.order_no || null })),
+      queue: queue.map((q) => ({ position: q.position, channel: q.channel || 'oa', user_id: q.user_id, chat_id: q.chat_id || null, text: q.text, msg_id: q.msg_id, received_at: q.received_at, status: q.status, template_key: q.template_key || null, order_no: q.order_no || null })),
     }, null, 2));
     return;
   }
@@ -595,7 +637,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(`<h1>${SHOP_NAME} — Zalo OA Bot nhận đơn</h1>
 <p>Server đang chạy. Mode: ${hasRealToken() ? 'live' : 'simulate (chưa có token thật)'} | Đơn: ${orders.length} (chờ: ${orders.filter((o) => o.status === 'cho').length}) | Tin nhắn chờ: ${queue.filter((q) => q.status === 'cho').length}</p>
-<ul><li>POST /webhook/zalo — webhook Zalo OA</li><li>GET /orders — danh sách đơn theo thứ tự hàng đợi</li><li>GET /queue — xem hàng đợi tin nhắn</li><li>GET /report — báo cáo đơn chờ (thêm ?format=text để lấy bản text)</li><li>GET /health — kiểm tra server</li><li>POST /orders/DH-001/status — đổi trạng thái đơn</li></ul>`);
+<ul><li>POST /webhook/zalo — webhook Zalo OA</li><li>POST /webhook/bot — webhook Zalo Bot Creator (event message.text.received)</li><li>GET /orders — danh sách đơn theo thứ tự hàng đợi</li><li>GET /queue — xem hàng đợi tin nhắn</li><li>GET /report — báo cáo đơn chờ (thêm ?format=text để lấy bản text)</li><li>GET /health — kiểm tra server</li><li>POST /orders/DH-001/status — đổi trạng thái đơn</li></ul>`);
     return;
   }
 
@@ -630,10 +672,64 @@ const server = http.createServer(async (req, res) => {
       if (!senderId) { console.warn('[webhook] Không có sender.id, bỏ qua.'); return; }
       if (msgId && seenMsgIds.has(msgId)) { console.log('[webhook] Trùng msg_id, bỏ qua:', msgId); return; }
       if (msgId) seenMsgIds.add(msgId);
-      const item = { position: nextPosition(), user_id: senderId, msg_id: msgId, text, received_at: new Date().toISOString(), status: 'cho', template_key: null, order_no: null };
+      const item = { position: nextPosition(), channel: 'oa', user_id: senderId, msg_id: msgId, text, received_at: new Date().toISOString(), status: 'cho', template_key: null, order_no: null };
       queue.push(item);
       saveQueue();
       console.log(`[webhook] Đã đưa vào hàng đợi #${item.position} — ${senderId}: ${text}`);
+      setImmediate(() => { processQueue().catch((e) => console.error(e)); });
+    });
+    req.on('error', () => { try { res.writeHead(500); res.end(); } catch (_) {} });
+    return;
+  }
+
+  // ---------- Webhook Zalo Bot Creator ----------
+  // POST /webhook/bot — event message.text.received, header
+  // X-Bot-Api-Secret-Token phải khớp BOT_WEBHOOK_SECRET.
+  // Trả 200 ngay rồi mới xử lý, dùng chung hàng đợi FIFO và luồng
+  // nhận đơn với OA. user_id dùng chat.id để đơn theo từng cuộc trò
+  // chuyện (PRIVATE hoặc GROUP).
+  if (req.method === 'POST' && pathname === '/webhook/bot') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      let payload = {};
+      try { payload = JSON.parse(rawBody || '{}'); } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid JSON' }));
+        return;
+      }
+      if (hasBotWebhookSecret()) {
+        const got = String(req.headers['x-bot-api-secret-token'] || '');
+        if (got !== BOT_WEBHOOK_SECRET) {
+          console.warn('[webhook-bot] Từ chối webhook do Secret Token sai.');
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'Unauthorized' }));
+          return;
+        }
+      } else {
+        console.warn('[webhook-bot] Chưa có BOT_WEBHOOK_SECRET — chạy ở chế độ DEV, bỏ qua kiểm tra Secret Token. Điền secret thật trước khi đưa lên production.');
+      }
+      // TRẢ 200 NGAY, xử lý tiếp sau đó.
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Success' }));
+      if (payload.event_name && payload.event_name !== 'message.text.received') {
+        console.log('[webhook-bot] Bỏ qua event:', payload.event_name);
+        return;
+      }
+      const msg = payload.message || {};
+      const chatId = msg.chat && msg.chat.id ? String(msg.chat.id) : '';
+      const fromId = msg.from && msg.from.id ? String(msg.from.id) : '';
+      const displayName = msg.from && msg.from.display_name ? String(msg.from.display_name) : '';
+      const msgId = msg.message_id ? String(msg.message_id) : '';
+      const text = msg.text ? String(msg.text) : '';
+      if (!chatId || !text) { console.warn('[webhook-bot] Thiếu chat.id hoặc text, bỏ qua.'); return; }
+      if (msgId && seenMsgIds.has(msgId)) { console.log('[webhook-bot] Trùng message_id, bỏ qua:', msgId); return; }
+      if (msgId) seenMsgIds.add(msgId);
+      const item = { position: nextPosition(), channel: 'bot', user_id: chatId, chat_id: chatId, from_id: fromId, display_name: displayName, msg_id: msgId, text, received_at: new Date().toISOString(), status: 'cho', template_key: null, order_no: null };
+      queue.push(item);
+      saveQueue();
+      console.log(`[webhook-bot] Đã đưa vào hàng đợi #${item.position} — chat ${chatId} (${displayName || fromId}): ${text}`);
       setImmediate(() => { processQueue().catch((e) => console.error(e)); });
     });
     req.on('error', () => { try { res.writeHead(500); res.end(); } catch (_) {} });
@@ -704,7 +800,9 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`${SHOP_NAME} — Zalo OA Bot đang chạy tại http://localhost:${PORT}`);
   console.log(`Mode: ${hasRealToken() ? 'live (có token)' : 'simulate (chưa có token thật — chỉ log, không gọi API Zalo)'}`);
+  console.log(`Bot Creator: ${hasBotToken() ? 'live (có BOT_TOKEN)' : 'simulate (chưa có BOT_TOKEN — chỉ log, không gọi Bot API)'} | Webhook: POST /webhook/bot`);
   if (!hasRealSecret) console.log('Cảnh báo: chưa có APP_SECRET — webhook chạy ở chế độ DEV.');
+  if (!hasBotWebhookSecret()) console.log('Cảnh báo: chưa có BOT_WEBHOOK_SECRET — webhook Bot Creator chạy ở chế độ DEV.');
   console.log(`Đơn hiện tại: ${orders.length} đơn. Hàng đợi tin nhắn: ${queue.length} tin. QUEUE_DELAY_MS=${QUEUE_DELAY_MS}`);
   if (queue.some((q) => q.status === 'cho' || q.status === 'dang_xu_ly')) {
     for (const q of queue) if (q.status === 'dang_xu_ly') q.status = 'cho';
