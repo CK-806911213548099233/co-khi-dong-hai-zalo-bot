@@ -81,6 +81,7 @@ let config = {
     hoi_ngay: 'Anh/chị cần lấy vào ngày nào ạ? Nhắn số để chọn nhanh:\n1. Hôm nay\n2. Ngày mai\n3. Cuối tuần này\nHoặc nhắn ngày cụ thể, ví dụ: 05/12/2026.',
     hoi_dia_chi: 'Anh/chị cho em xin địa chỉ giao hàng / lắp đặt nhé.',
     mac_dinh: 'Cảm ơn anh/chị đã nhắn tin cho Cơ Khí Đông Hải!',
+    khong_hieu: 'Dạ, em chưa hiểu ý anh/chị. Em đã gửi tin này cho chủ xưởng anh Hà Đông Hải (0903394056), anh ấy sẽ trả lời anh/chị sớm ạ. Hoặc anh/chị nhắn trực tiếp cho chủ xưởng nhé: https://zalo.me/0903394056',
     gia: 'Dạ giá tùy kích thước, vật liệu và số lượng ạ.',
     gio_lam_viec: 'Xưởng làm việc từ 7:30 đến 17:30, thứ 2 đến thứ 7.',
     het_gio: 'Hiện tại đã ngoài giờ làm việc của xưởng (7:30 - 17:30, thứ 2 đến thứ 7).',
@@ -444,7 +445,12 @@ function handleOrderMessage(item) {
   if (!order) {
     const latest = findLatestOrder(userId);
     // Nếu đã có đơn chờ và khách chỉ nhắn thêm (không phải đặt mới) -> báo trạng thái đơn
+    // Nhưng nếu khách hỏi điều bot không trả lời được -> nhờ chủ xưởng trả lời
     if (latest && latest.status === 'cho' && !/^(chào|chao|hello|hi|alo|xin chào)/.test(lower)) {
+      const isQuestion = /[?]/.test(text) || /(cho hỏi|cho hoi|bao giờ|bao gio|khi nào|khi nao|thế nào|the nao|tại sao|tai sao|làm sao|lam sao|được không|duoc khong|có làm|co lam|không ạ|khong a)$/.test(lower);
+      if (isQuestion) {
+        return { order_no: latest.order_no, template_key: 'khong_hieu', replies: [templates.khong_hieu, templates.menu] };
+      }
       const statusMsg = `Đơn ${latest.order_no} của anh/chị đang ở vị trí số ${waitingPosition(latest)} trong hàng đợi (trạng thái: đang chờ). Xưởng sẽ làm theo thứ tự đến trước ạ. Anh/chị muốn đặt thêm thì nhắn "đặt thêm" nhé.`;
       return { order_no: latest.order_no, template_key: 'mac_dinh', replies: [statusMsg] };
     }
@@ -469,11 +475,29 @@ function handleOrderMessage(item) {
     }
   }
 
+  // Khách hỏi điều bot không trả lời được (vd "có làm inox không?") -> nhờ chủ xưởng trả lời
+  const isQuestion = /[?]/.test(text) || /(cho hỏi|cho hoi|có làm|co lam|có nhận|co nhan|làm được|lam duoc|bao giờ|bao gio|khi nào|khi nao|thế nào|the nao|tại sao|tai sao|làm sao|lam sao|được không|duoc khong|không ạ|khong a)$/.test(lower);
   if (step === 'hoi_ten_sdt') {
     const phoneMatch = text.match(/(0\d{9}|\+84\d{9,10}|84\d{9})/);
+    // Khách chào lại giữa chừng ("alo", "xin chào") -> hiện lại mở đầu + mục lục, không hỏi lặp
+    if (/^(alo|xin chào|xin chao|chào|chao|hello|hi|hey|chào bạn|chao ban)$/.test(lower)) {
+      return { order_no: order.order_no, template_key: 'chao', replies: [templates.chao, templates.huong_dan_len_don, templates.menu] };
+    }
+    if (!phoneMatch && isQuestion) {
+      return { order_no: order.order_no, template_key: 'khong_hieu', replies: [templates.khong_hieu, templates.menu] };
+    }
     if (!phoneMatch) {
+      // Khách nhắn linh tinh nhiều lần mà không cho tên+SĐT -> đừng lặp lại đúng 1 câu,
+      // hiện thêm mục lục để khách chọn lại
+      order.repeat_count = (order.repeat_count || 0) + 1;
+      order.updated_at = new Date().toISOString();
+      saveOrders();
+      if (order.repeat_count >= 2) {
+        return { order_no: order.order_no, template_key: 'hoi_ten_sdt', replies: ['Anh/chị nhắn tên và số điện thoại giúp em nhé, hoặc chọn trong mục lục dưới đây ạ.', templates.menu] };
+      }
       return { order_no: order.order_no, template_key: 'chao', replies: ['Anh/chị cho em xin tên và số điện thoại nhé. Ví dụ: Anh Nam 0901234567.'] };
     }
+    order.repeat_count = 0;
     const phone = phoneMatch[0];
     const name = text.replace(phone, '').replace(/^(tôi là|toi la|mình là|minh la|em là|em la|anh là|anh la|chị là|chi la|tên|ten|tên em|ten em)\s*/i, '').trim() || '(chưa rõ tên)';
     order.name = name;
@@ -538,7 +562,7 @@ function handleOrderMessage(item) {
     return { order_no: order.order_no, template_key: 'xac_nhan', replies: [confirmText] };
   }
 
-  return { order_no: order.order_no, template_key: 'mac_dinh', replies: [templates.mac_dinh] };
+  return { order_no: order.order_no, template_key: 'khong_hieu', replies: [templates.khong_hieu, templates.menu] };
 }
 
 function createOrder(userId) {
@@ -674,7 +698,9 @@ async function notifyOwner(item, result) {
   if (!ownerId || item.channel !== 'bot') return;
   if (String(item.chat_id || item.user_id) === String(ownerId)) return;
   const who = item.display_name ? `${item.display_name} (${item.chat_id || item.user_id})` : String(item.chat_id || item.user_id);
-  let text = `[Tin khách] ${who}: ${item.text || ''}`;
+  let text = result && result.template_key === 'khong_hieu'
+    ? `[Bot không hiểu — cần chủ trả lời] ${who}: ${item.text || ''}`
+    : `[Tin khách] ${who}: ${item.text || ''}`;
   if (result && result.order_no) text += `\nĐơn: ${result.order_no}`;
   if (result && result.template_key === 'da_nhan_don') {
     const order = orders.find((o) => o.order_no === result.order_no);
