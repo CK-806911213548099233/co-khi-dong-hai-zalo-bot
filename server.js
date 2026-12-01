@@ -67,6 +67,7 @@ let config = {
   BOT_WEBHOOK_SECRET: '',
   OWNER_CHAT_ID: '',
   OWNER_PHONE: '0903394056',
+  LOGO_URL: 'https://co-khi-dong-hai.onrender.com/logo.png',
   PORT: 3000,
   QUEUE_DELAY_MS: 2000,
   WORKING_START_MINUTES: 450, // 7:30
@@ -74,6 +75,7 @@ let config = {
   WORKING_DAYS: 'Thứ 2 đến thứ 7',
   REPLY_TEMPLATES: {
     chao: 'Chào anh/chị, đây là Cơ Khí Đông Hải. Anh/chị cho em xin tên và số điện thoại để em lên đơn nhé.',
+    hoi_ten_sdt: 'Anh/chị cho em xin tên và số điện thoại để em lên đơn nhé.',
     hoi_dich_vu: 'Anh/chị cần làm gì ạ? Nhắn số để chọn nhé:\n1. Gia công\n2. Hàn\n3. Cắt\n4. Tiện\n5. Phay\n6. Chi tiết máy\nHoặc nhắn tên công việc khác, ví dụ: làm cửa sắt / cổng / lan can / kệ...',
     hoi_kich_thuoc: 'Anh/chị cho em xin kích thước và số lượng nhé.',
     hoi_ngay: 'Anh/chị cần lấy vào ngày nào ạ? Nhắn số để chọn nhanh:\n1. Hôm nay\n2. Ngày mai\n3. Cuối tuần này\nHoặc nhắn ngày cụ thể, ví dụ: 05/12/2026.',
@@ -104,6 +106,10 @@ const BOT_TOKEN = process.env.BOT_TOKEN || process.env.ZALO_BOT_TOKEN || config.
 const BOT_WEBHOOK_SECRET = process.env.BOT_WEBHOOK_SECRET || process.env.ZALO_BOT_SECRET || config.BOT_WEBHOOK_SECRET || '';
 const OWNER_CHAT_ID = process.env.OWNER_CHAT_ID || config.OWNER_CHAT_ID || '';
 const OWNER_PHONE = config.OWNER_PHONE || '0903394056';
+const LOGO_URL = process.env.LOGO_URL || config.LOGO_URL || 'https://co-khi-dong-hai.onrender.com/logo.png';
+// Khóa để trợ lý Muse thao tác bot từ xa qua POST /admin/send.
+// Chỉ nằm trong biến môi trường ADMIN_KEY trên Render, KHÔNG ghi vào file này hay GitHub.
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
 const SHOP_NAME = config.SHOP_NAME || 'Cơ Khí Đông Hải';
 const isPlaceholder = (v) => !v || v === '' || v.startsWith('YOUR_') || v.startsWith('PASTE_');
 const hasRealSecret = !isPlaceholder(APP_SECRET);
@@ -291,6 +297,23 @@ function handleMenuChoice(item) {
     }
     return { order_no: null, template_key: 'mac_dinh', replies: [`Chat ID của bạn là: ${myId}\nĐể bot gửi mọi tin nhắn của khách về cho bạn, hãy điền chat ID này vào biến môi trường OWNER_CHAT_ID trên Render (service co-khi-dong-hai > Environment), rồi bấm Save Changes. Số Zalo chủ xưởng: ${OWNER_PHONE}.`] };
   }
+  // Chủ xưởng điều khiển bot gửi tin/ảnh cho khách theo số đơn: /gui DH-001 <tin nhắn>, /gui_anh DH-001
+  // Chỉ chủ xưởng (chat_id đã đăng ký OWNER_CHAT_ID) mới dùng được.
+  const guiMatch = text.match(/^\/(gui|gui_anh)\s+(DH-\d+)\s*(.*)$/i);
+  if (guiMatch) {
+    const ownerId = getOwnerChatId();
+    const myId = String(item.chat_id || item.user_id);
+    if (!ownerId || myId !== String(ownerId)) {
+      return { order_no: null, template_key: 'mac_dinh', replies: ['Lệnh này chỉ chủ xưởng mới dùng được. Chủ xưởng nhắn /dangky để lấy chat ID, rồi điền vào OWNER_CHAT_ID trên Render trước nhé.'] };
+    }
+    const target = orders.find((o) => o.order_no.toUpperCase() === guiMatch[2].toUpperCase());
+    if (!target) return { order_no: null, template_key: 'mac_dinh', replies: [`Không tìm thấy đơn ${guiMatch[2].toUpperCase()}.`] };
+    if (guiMatch[1].toLowerCase() === 'gui_anh') {
+      return { order_no: target.order_no, template_key: 'gui_anh', sendTo: { chatId: target.user_id, photoUrl: LOGO_URL, photoCaption: guiMatch[3] || 'Ảnh từ Cơ Khí Đông Hải gửi anh/chị xem ạ.' }, replies: [`Đã gửi ảnh cho khách của đơn ${target.order_no}.`] };
+    }
+    if (!guiMatch[3]) return { order_no: target.order_no, template_key: 'mac_dinh', replies: ['Anh nhắn theo dạng: /gui DH-001 <tin nhắn muốn gửi cho khách>'] };
+    return { order_no: target.order_no, template_key: 'gui', sendTo: { chatId: target.user_id, text: guiMatch[3] }, replies: [`Đã gửi tin cho khách của đơn ${target.order_no}.`] };
+  }
   // Lệnh gạch chéo kiểu Telegram: /start /help /status /uptime /info
   if (/^(\/start|start)$/.test(lower)) {
     return { order_no: null, template_key: 'chao', replies: [templates.chao, templates.menu] };
@@ -318,11 +341,15 @@ function handleMenuChoice(item) {
     if (!latest) return { order_no: null, template_key: 'mac_dinh', replies: [shopLine, 'Anh/chị chưa có đơn nào. Nhắn "1" để đặt đơn mới nhé.', templates.menu] };
     return { order_no: latest.order_no, template_key: 'mac_dinh', replies: [shopLine, buildSummary(latest), templates.menu] };
   }
+  // Khách nhắn "xem ảnh" / "logo" -> bot gửi ảnh logo (do chủ xưởng điều khiển: ảnh lấy từ LOGO_URL)
+  if (/^(xem ảnh|xem anh|ảnh|hình|logo|ảnh mẫu|anh mau|ảnh xưởng|anh xuong|xem logo)$/.test(lower)) {
+    return { order_no: null, template_key: 'photo', photoUrl: LOGO_URL, photoCaption: 'Logo Cơ Khí Đông Hải — gia công cơ khí, hàn, cắt, tiện, phay, chi tiết máy theo yêu cầu.', replies: [templates.menu] };
+  }
   if (/^(1|đặt đơn|dat don|đơn mới|don moi)$/.test(lower)) {
     const existing = findDraftOrder(userId);
-    if (existing) return { order_no: existing.order_no, template_key: 'chao', replies: [templates.chao, templates.huong_dan_len_don] };
+    if (existing) return { order_no: existing.order_no, template_key: 'hoi_ten_sdt', replies: [templates.hoi_ten_sdt] };
     const order = createOrder(userId);
-    return { order_no: order.order_no, template_key: 'chao', replies: [templates.chao, templates.huong_dan_len_don] };
+    return { order_no: order.order_no, template_key: 'hoi_ten_sdt', replies: [templates.hoi_ten_sdt, templates.huong_dan_len_don] };
   }
   if (/^(2|kiểm tra đơn|kiem tra don|tra đơn|tra don|xem đơn|xem don|đơn của tôi|don cua toi|trạng thái đơn|trang thai don)$/.test(lower)) {
     const latest = findLatestOrder(userId);
@@ -409,7 +436,7 @@ function handleOrderMessage(item) {
   // Khách muốn đặt đơn mới sau khi đã có đơn chờ
   if (/^(đặt thêm|dat them|đơn mới|don moi|đặt đơn mới)/.test(lower)) {
     const order = createOrder(userId);
-    return { order_no: order.order_no, template_key: 'chao', replies: [templates.chao, templates.huong_dan_len_don] };
+    return { order_no: order.order_no, template_key: 'hoi_ten_sdt', replies: [templates.hoi_ten_sdt, templates.huong_dan_len_don] };
   }
 
   let order = findDraftOrder(userId);
@@ -437,7 +464,7 @@ function handleOrderMessage(item) {
   if (step !== 'hoi_dich_vu' && !(step === 'hoi_ten_sdt' && hasPhoneNumber)) {
     const info = pickInfoTemplate(text);
     if (info) {
-      const repeatQ = templates[step] || (step === 'hoi_ten_sdt' ? templates.chao : templates.mac_dinh);
+      const repeatQ = templates[step] || (step === 'hoi_ten_sdt' ? templates.hoi_ten_sdt : templates.mac_dinh);
       return { order_no: order.order_no, template_key: info.key, replies: [info.text, repeatQ] };
     }
   }
@@ -615,6 +642,19 @@ async function sendBotMessage(chatId, text) {
   return { simulated: false, channel: 'bot', status: res.status, body: res.body };
 }
 
+// Gửi ảnh qua Zalo Bot Creator API: POST /bot<BOT_TOKEN>/sendPhoto
+// Body: {chat_id, photo, caption} — photo là URL ảnh công khai.
+async function sendBotPhoto(chatId, photoUrl, caption) {
+  if (!hasBotToken()) {
+    console.log(`[SIMULATE-BOT-PHOTO] Gửi ảnh cho chat ${chatId}: ${photoUrl} — ${caption || ''}`);
+    return { simulated: true, channel: 'bot', chat_id: chatId, photo: photoUrl };
+  }
+  const url = `https://bot-api.zaloplatforms.com/bot${BOT_TOKEN}/sendPhoto`;
+  const res = await postJson(url, {}, { chat_id: String(chatId), photo: photoUrl, caption: String(caption || '').slice(0, 2000) });
+  console.log(`[bot-photo] Gửi ảnh cho chat ${chatId} -> HTTP ${res.status}: ${res.body}`);
+  return { simulated: false, channel: 'bot', status: res.status, body: res.body };
+}
+
 // Gửi trả lời theo kênh của tin nhắn gốc: 'bot' dùng Bot API, còn lại dùng OA.
 async function sendReply(item, text) {
   if (item.channel === 'bot') return sendBotMessage(item.chat_id || item.user_id, text);
@@ -658,6 +698,14 @@ async function processQueue() {
 
       const result = handleOrderMessage(item);
       const sent = [];
+      if (result.photoUrl && item.channel === 'bot') {
+        sent.push(await sendBotPhoto(item.chat_id || item.user_id, result.photoUrl, result.photoCaption || ''));
+      }
+      // Lệnh của chủ xưởng (/gui, /gui_anh): gửi tin/ảnh cho khách của đơn đó
+      if (result.sendTo && item.channel === 'bot') {
+        if (result.sendTo.photoUrl) sent.push(await sendBotPhoto(result.sendTo.chatId, result.sendTo.photoUrl, result.sendTo.photoCaption || ''));
+        if (result.sendTo.text) sent.push(await sendBotMessage(result.sendTo.chatId, result.sendTo.text));
+      }
       for (const msg of result.replies) {
         sent.push(await sendReply(item, msg));
       }
@@ -741,6 +789,7 @@ const server = http.createServer(async (req, res) => {
       mode: hasRealToken() ? 'live' : 'simulate-no-token',
       has_bot_token: hasBotToken(),
       bot_mode: hasBotToken() ? 'live' : 'simulate-no-bot-token',
+      has_admin_key: !!ADMIN_KEY,
       has_owner: !!getOwnerChatId(),
       oa_id: OA_ID || null,
     }));
@@ -848,6 +897,46 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // ---------- Trợ lý Muse thao tác bot từ xa ----------
+  // POST /admin/send — body JSON: {key, order_no, chat_id, text, photo, caption}
+  // key phải khớp ADMIN_KEY trên Render (chưa đặt ADMIN_KEY thì luôn 403).
+  // order_no (vd DH-001) để gửi cho khách của đơn đó; chat_id để gửi thẳng cho 1 chat.
+  // text: tin nhắn cần gửi. photo: "logo" hoặc URL ảnh công khai.
+  if (req.method === 'POST' && pathname === '/admin/send') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      let body = {};
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch (_) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'invalid JSON' })); return; }
+      if (!ADMIN_KEY || String(body.key || req.headers['x-admin-key'] || '') !== ADMIN_KEY) {
+        console.warn('[admin] Từ chối /admin/send do key sai hoặc chưa đặt ADMIN_KEY.');
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'forbidden' }));
+        return;
+      }
+      let chatId = String(body.chat_id || '');
+      let orderNo = '';
+      if (body.order_no) {
+        const target = orders.find((o) => o.order_no.toUpperCase() === String(body.order_no).toUpperCase());
+        if (!target) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'order not found' })); return; }
+        chatId = target.user_id;
+        orderNo = target.order_no;
+      }
+      if (!chatId) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'missing chat_id or order_no' })); return; }
+      const sent = [];
+      if (body.photo) {
+        const photoUrl = body.photo === 'logo' ? LOGO_URL : String(body.photo);
+        sent.push(await sendBotPhoto(chatId, photoUrl, body.caption || ''));
+      }
+      if (body.text) sent.push(await sendBotMessage(chatId, String(body.text)));
+      console.log(`[admin] Muse đã gửi cho chat ${chatId}${orderNo ? ` (đơn ${orderNo})` : ''}: ${body.text || ''} ${body.photo || ''}`);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, chat_id: chatId, order_no: orderNo || null, sent }));
+    });
+    req.on('error', () => { try { res.writeHead(500); res.end(); } catch (_) {} });
+    return;
+  }
+
   // ---------- Webhook Zalo Bot Creator ----------
   // POST /webhook/bot — event message.text.received, header
   // X-Bot-Api-Secret-Token phải khớp BOT_WEBHOOK_SECRET.
@@ -942,6 +1031,20 @@ const server = http.createServer(async (req, res) => {
     } catch (e) {
       res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<h1>Lỗi đổi token</h1><p>${e.message}</p>`);
+    }
+    return;
+  }
+
+  // Ảnh logo của xưởng: tải file logo-co-khi-dong-hai.png lên repo GitHub
+  // thì bot sẽ gửi được ảnh này qua sendPhoto tại LOGO_URL.
+  if (req.method === 'GET' && pathname === '/logo.png') {
+    const filePath = path.join(DIR, 'logo-co-khi-dong-hai.png');
+    if (fs.existsSync(filePath)) {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(fs.readFileSync(filePath));
+    } else {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Chưa có ảnh logo. Hãy tải file logo-co-khi-dong-hai.png lên repo GitHub.');
     }
     return;
   }
