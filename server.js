@@ -81,13 +81,15 @@ let config = {
     hoi_ngay: 'Anh/chị cần lấy vào ngày nào ạ? Nhắn số để chọn nhanh:\n1. Hôm nay\n2. Ngày mai\n3. Cuối tuần này\nHoặc nhắn ngày cụ thể, ví dụ: 05/12/2026.',
     hoi_dia_chi: 'Anh/chị cho em xin địa chỉ giao hàng / lắp đặt nhé.',
     mac_dinh: 'Cảm ơn anh/chị đã nhắn tin cho Cơ Khí Đông Hải!',
+    hoa_don: 'Dạ, anh/chị gửi thông tin xuất hóa đơn (tên công ty, mã số thuế, địa chỉ, nội dung đơn hàng) qua email donghaibc@gmail.com giúp em nhé. Xưởng sẽ gửi hóa đơn qua email cho anh/chị ạ.',
+    gui_don_email: 'Dạ được ạ. Anh/chị gửi đơn đặt hàng (tên, số điện thoại, công việc cần làm, kích thước/số lượng, ngày cần lấy, địa chỉ) qua email donghaibc@gmail.com giúp em nhé. Hoặc nhắn "1" để đặt đơn trực tiếp với bot cũng được ạ.',
     khong_hieu: 'Dạ, em chưa hiểu ý anh/chị. Em đã gửi tin này cho chủ xưởng anh Hà Đông Hải (0903394056), anh ấy sẽ trả lời anh/chị sớm ạ. Hoặc anh/chị nhắn trực tiếp cho chủ xưởng nhé: https://zalo.me/0903394056',
     gia: 'Dạ giá tùy kích thước, vật liệu và số lượng ạ.',
     gio_lam_viec: 'Xưởng làm việc từ 7:30 đến 17:30, thứ 2 đến thứ 7.',
     het_gio: 'Hiện tại đã ngoài giờ làm việc của xưởng (7:30 - 17:30, thứ 2 đến thứ 7).',
     xac_nhan: 'Em tóm tắt lại đơn của anh/chị nhé:\n{summary}\nAnh/chị kiểm tra giúp em, nhắn 1 nếu đúng để em chốt đơn, nhắn 2 nếu sai để em nhập lại ạ.',
     da_nhan_don: 'Em đã nhận đơn {order_no} của anh/chị rồi ạ.',
-    huong_dan_len_don: 'Quy trình lên đơn của xưởng:\n1) Tên + số điện thoại\n2) Công việc cần làm\n3) Kích thước / số lượng\n4) Ngày cần lấy\n5) Địa chỉ giao / lắp đặt',
+    huong_dan_len_don: 'Quy trình lên đơn của xưởng:\n1) Tên + số điện thoại\n2) Công việc cần làm\n3) Kích thước / số lượng\n4) Ngày cần lấy\n5) Địa chỉ giao / lắp đặt\nHoặc gửi đơn qua email: donghaibc@gmail.com',
     menu: 'Mục lục — anh/chị nhắn số để chọn nhé:\n1. Đặt đơn mới\n2. Kiểm tra đơn của tôi\n3. Hỏi báo giá\n4. Giờ làm việc\n5. Địa chỉ / Liên hệ xưởng\n6. Hủy đơn đang nhập\n7. Không có mục cần tìm — gặp trực tiếp chủ xưởng\nNhắn "menu" bất cứ lúc nào để xem lại mục này.',
     help: 'Trợ giúp — các lệnh của bot Cơ Khí Đông Hải:\n/start — Bắt đầu, chào bot\n/menu — Hiện lại mục lục\n/help — Trợ giúp, xem các lệnh này\n/status — Xem trạng thái đơn của tôi và bot có đang chạy không\n/uptime — Xem bot đã chạy bao lâu\n/info — Xem thông tin đơn và thông tin xưởng\n/lienhe — Gặp trực tiếp chủ xưởng qua Zalo 0903394056\nHoặc nhắn số 1-7 trong mục lục để chọn nhanh nhé.',
   },
@@ -272,6 +274,9 @@ function pickInfoTemplate(text) {
   if (/(giá|gia|bao nhiêu|bao nhieu|price|báo giá|bao gia)/.test(t)) return { key: 'gia', text: templates.gia };
   if (/(giờ|gio|mở cửa|mo cua|đóng cửa|dong cua|làm việc|lam viec|mấy giờ|may gio)/.test(t)) return { key: 'gio_lam_viec', text: templates.gio_lam_viec };
   if (/(chủ xưởng|chu xuong|ông chủ|ong chu|chủ cửa hàng|chu cua hang|chủ shop|ai là chủ|ai la chu|tên chủ|ten chu)/.test(t)) return { key: 'chu_xuong', text: 'Chủ xưởng Cơ Khí Đông Hải là anh Hà Đông Hải, điện thoại 0903394056.' };
+  if (/(hóa đơn|hoa don|hoá đơn|xuất hóa đơn|xuat hoa don|vat|invoice|chứng từ|chung tu|hóa đơn đỏ|hoa don do)/.test(t)) return { key: 'hoa_don', text: templates.hoa_don };
+  if (/(gửi đơn|gui don|đặt hàng qua email|dat hang qua email|gửi email|gui email|gửi qua email|gui qua email|đơn đặt hàng|don dat hang)/.test(t)) return { key: 'gui_don_email', text: templates.gui_don_email };
+  if (/(đặt hàng|dat hang|đặt đơn|dat don|order|mua hàng|mua hang)/.test(t)) return { key: 'dat_hang', text: 'Dạ, anh/chị đặt hàng trực tiếp với bot bằng cách nhắn "1", bot sẽ hỏi từng bước để lên đơn ạ. Hoặc gửi đơn qua email donghaibc@gmail.com cũng được ạ.' };
   if (/(địa chỉ|dia chi|ở đâu|o dau|địa điểm|dia diem|liên hệ|lien he|số điện thoại xưởng|so dien thoai xuong)/.test(t)) return { key: 'dia_chi', text: 'Địa chỉ xưởng: 608 Lê Hồng Phong, P. Tân Đông Hiệp, TP. Hồ Chí Minh. Điện thoại: 0903394056. Email: donghaibc@gmail.com.' };
   return null;
 }
