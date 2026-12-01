@@ -86,7 +86,7 @@ let config = {
     het_gio: 'Hiện tại đã ngoài giờ làm việc của xưởng (7:30 - 17:30, thứ 2 đến thứ 7).',
     xac_nhan: 'Em tóm tắt lại đơn của anh/chị nhé:\n{summary}\nAnh/chị kiểm tra giúp em, nhắn 1 nếu đúng để em chốt đơn, nhắn 2 nếu sai để em nhập lại ạ.',
     da_nhan_don: 'Em đã nhận đơn {order_no} của anh/chị rồi ạ.',
-    huong_dan_len_don: 'Quy trình lên đơn của xưởng: 1) tên + số điện thoại, 2) công việc cần làm, 3) kích thước / số lượng, 4) ngày cần lấy, 5) địa chỉ giao / lắp đặt.',
+    huong_dan_len_don: 'Quy trình lên đơn của xưởng:\n1) Tên + số điện thoại\n2) Công việc cần làm\n3) Kích thước / số lượng\n4) Ngày cần lấy\n5) Địa chỉ giao / lắp đặt',
     menu: 'Mục lục — anh/chị nhắn số để chọn nhé:\n1. Đặt đơn mới\n2. Kiểm tra đơn của tôi\n3. Hỏi báo giá\n4. Giờ làm việc\n5. Địa chỉ / Liên hệ xưởng\n6. Hủy đơn đang nhập\n7. Không có mục cần tìm — gặp trực tiếp chủ xưởng\nNhắn "menu" bất cứ lúc nào để xem lại mục này.',
     help: 'Trợ giúp — các lệnh của bot Cơ Khí Đông Hải:\n/start — Bắt đầu, chào bot\n/menu — Hiện lại mục lục\n/help — Trợ giúp, xem các lệnh này\n/status — Xem trạng thái đơn của tôi và bot có đang chạy không\n/uptime — Xem bot đã chạy bao lâu\n/info — Xem thông tin đơn và thông tin xưởng\n/lienhe — Gặp trực tiếp chủ xưởng qua Zalo 0903394056\nHoặc nhắn số 1-7 trong mục lục để chọn nhanh nhé.',
   },
